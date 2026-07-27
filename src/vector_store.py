@@ -114,37 +114,14 @@ class VectorStore:
         """
         Convert a list of strings into embedding vectors.
         Returns shape (N, embedding_dim) float32 numpy array.
-        """
-        # Defence in depth. Encoding truncates past max_seq_length WITHOUT
-        # warning, which is how 66% of the corpus went unembedded. If oversized
-        # text ever reaches this point again, it says so out loud.
-        self._warn_if_truncating(texts)
 
+        Oversized-text truncation is prevented upstream: the chunker sizes and
+        verifies every chunk against this encoder's budget (DocumentProcessor
+        ._enforce_budget) before it ever reaches here.
+        """
         return self._get_backend().encode(texts)
 
-    def _warn_if_truncating(self, texts: List[str]):
-        """Log a WARNING for any text the encoder will silently cut short."""
-        try:
-            tokenizer = self.get_tokenizer()
-            limit = self.get_max_seq_length()
-        except Exception:
-            return  # never let a diagnostic break embedding
-
-        oversized = []
-        for t in texts:
-            n = len(tokenizer(t, add_special_tokens=True, verbose=False)["input_ids"])
-            if n > limit:
-                oversized.append(n)
-
-        if oversized:
-            logger.warning(
-                "EMBEDDING TRUNCATION: %d/%d text(s) exceed the encoder limit of %d "
-                "tokens (largest: %d). Everything past %d tokens will NOT be embedded "
-                "and cannot be retrieved.",
-                len(oversized), len(texts), limit, max(oversized), limit,
-            )
-
-    # Index management 
+    # Index management
 
     def _get_or_create_index(self, dim: int):
         """Create a FAISS IndexFlatIP (inner product on normalised vecs = cosine)."""
@@ -185,7 +162,6 @@ class VectorStore:
                 "text":        chunk.text,
                 "source_file": chunk.source_file,
                 "chunk_index": chunk.chunk_index,
-                "total_chunks":chunk.total_chunks,
                 "page_number": chunk.page_number,
                 "chunk_id":    chunk.chunk_id,
             })
@@ -243,10 +219,6 @@ class VectorStore:
         logger.info("Removing %d chunk(s), rebuilding index ...", removed)
         self._rebuild_from_kept(keep_idx)
         return removed
-
-    def remove_file(self, filename: str):
-        """Remove all chunks belonging to one source file."""
-        self.remove_files({filename})
 
     def _rebuild_from_kept(self, keep_idx: List[int]):
         """

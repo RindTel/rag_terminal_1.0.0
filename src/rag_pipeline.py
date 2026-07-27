@@ -11,7 +11,7 @@ RAG lifecycle: ingest documents, retrieve relevant chunks, generate answers.
 import os
 import re
 import logging
-import shutil
+from dataclasses import dataclass
 from typing import List, Dict, Optional, Tuple
 
 import config
@@ -42,26 +42,17 @@ _ABSTAIN_MARKER = "couldn't find a clear answer"
 
 # Result dataclass
 
+@dataclass
 class RAGResult:
     """Holds the answer and supporting evidence for a single query."""
 
-    def __init__(
-        self,
-        answer: str,
-        sources: List[Dict],
-        query: str,
-        retrieved_count: int,
-        grounded: bool = True,
-        no_retrieval: bool = False,
-        general_fallback: bool = False,
-    ):
-        self.answer          = answer
-        self.sources         = sources   # list of chunk metadata dicts
-        self.query           = query
-        self.retrieved_count = retrieved_count
-        self.grounded        = grounded       # False => not derived from documents
-        self.no_retrieval    = no_retrieval   # True  => retrieval returned nothing
-        self.general_fallback = general_fallback  # True => answered from general knowledge
+    answer: str
+    sources: List[Dict]                 # list of chunk metadata dicts
+    query: str
+    retrieved_count: int
+    grounded: bool = True               # False => not derived from documents
+    no_retrieval: bool = False          # True  => retrieval returned nothing
+    general_fallback: bool = False      # True  => answered from general knowledge
 
     def __repr__(self):
         return (f"<RAGResult query={self.query!r} sources={self.retrieved_count} "
@@ -449,7 +440,7 @@ class RAGPipeline:
         Returns True on success.
         """
       
-        self.vector_store.remove_file(filename)
+        self.vector_store.remove_files({filename})
         self.vector_store.save()
 
         path = os.path.join(self.uploads_dir, filename)
@@ -500,12 +491,7 @@ class RAGPipeline:
 
     def _get_all_upload_paths(self) -> List[str]:
         """All valid PDF/TXT paths in uploads_dir."""
-        paths = []
-        for fname in os.listdir(self.uploads_dir):
-            ext = os.path.splitext(fname)[1].lower()
-            if ext in (".pdf", ".txt"):
-                paths.append(os.path.join(self.uploads_dir, fname))
-        return paths
+        return [f["path"] for f in self.get_uploaded_files()]
 
     def get_llm_status(self) -> Dict:
         """Check if Ollama is running and the model is available."""

@@ -37,13 +37,11 @@ _DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 @dataclass
 class DocumentChunk:
-  
-    text: str                   
+
+    text: str
     source_file: str
-    chunk_index: int            
-    total_chunks: int           
+    chunk_index: int
     page_number: Optional[int] = None
-    char_start: int = 0
 
     # Identity of THIS CHUNK, not of the document. It is a hash of the chunk's
     # own text, so it changes whenever the text changes — which makes it useful
@@ -243,8 +241,7 @@ class DocumentProcessor:
         over the document, measured with the EMBEDDING model's tokenizer.
 
         Chunk text is sliced out of the ORIGINAL string by character offset —
-        not reconstructed via decode() — so it is byte-exact, and char_start is
-        a real character position.
+        not reconstructed via decode() — so it is byte-exact.
         """
         if not pages:
             return []
@@ -299,9 +296,7 @@ class DocumentProcessor:
                     text=chunk_text,
                     source_file=filename,
                     chunk_index=len(chunks),
-                    total_chunks=0,
                     page_number=self._page_at(page_starts, char_a),
-                    char_start=char_a,
                 ))
 
             if end >= n_tokens:
@@ -313,10 +308,6 @@ class DocumentProcessor:
             # floor=start+1 guarantees the window always advances.
             nxt = max(start + 1, end - self.chunk_overlap_tokens)
             start = self._snap_to_word_start(word_ids, nxt, floor=start + 1)
-
-        total = len(chunks)
-        for chunk in chunks:
-            chunk.total_chunks = total
 
         self._log_token_stats(chunks, tokenizer, filename)
         return chunks

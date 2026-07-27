@@ -157,18 +157,6 @@ class DocumentProcessor:
         logger.info(f"  → {len(chunks)} chunks created from '{filename}'")
         return chunks
 
-    def process_files(self, file_paths: List[str]) -> List[DocumentChunk]:
-        """Process multiple files and return all chunks combined."""
-        all_chunks: List[DocumentChunk] = []
-        for path in file_paths:
-            try:
-                chunks = self.process_file(path)
-                all_chunks.extend(chunks)
-            except Exception as e:
-                logger.error(f"Failed to process '{path}': {e}")
-                # Continue with other files instead of crashing
-        return all_chunks
-
     # Extraction helpers
 
     def _extract_pdf(self, file_path: str) -> List[dict]:

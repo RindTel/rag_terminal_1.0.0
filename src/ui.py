@@ -37,17 +37,13 @@ def _user_bubble_html(content: str) -> str:
     )
 
 
-def _assistant_bubble_html(content: str, fadein: bool = False) -> str:
-    # Escape first, THEN turn newlines into <br> — so the line breaks are real
-    # formatting while the content itself can never inject markup.
-    safe = _esc(content).replace("\n", "<br>")
-    cls = "msg-assistant msg-fadein" if fadein else "msg-assistant"
-    return (
-        f'<div class="{cls}">'
-        '<div class="msg-role-label">// OUTPUT</div>'
-        f'<div class="bubble-assistant">{safe}</div>'
-        '</div>'
-    )
+def _prose_html(text: str) -> str:
+    """
+    Escape a prose segment for an unsafe_allow_html sink, then turn newlines into
+    <br> — so line breaks are real formatting while the content itself can never
+    inject markup. The boundary between trusted formatting and untrusted text.
+    """
+    return _esc(text).replace("\n", "<br>")
 
 
 def _querying_indicator_html() -> str:
@@ -118,7 +114,7 @@ def _render_answer(content: str, fadein: bool):
             if not body:
                 continue
             role = "" if label_shown else '<div class="msg-role-label">// OUTPUT</div>'
-            safe = _esc(body).replace("\n", "<br>")
+            safe = _prose_html(body)
             st.markdown(
                 f'<div class="msg-assistant{fade}">{role}'
                 f'<div class="bubble-assistant">{safe}</div></div>',

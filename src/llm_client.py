@@ -282,6 +282,52 @@ class _RagPromptMixin:
         prompt = f"{hist}QUESTION: {question}\n\nAnswer:"
         return self.generate(prompt, system=GENERAL_SYSTEM_PROMPT)
 
+    # Query rewriting (backend-agnostic prompt + guard rails; each backend only
+    # supplies _raw_rewrite, the actual model call).
+
+    def rewrite_query(self, question: str, chat_history: List[Dict]) -> str:
+        """
+        Rewrite a conversational follow-up into a standalone query using the last
+        couple of turns. Returns the rewritten query, or the ORIGINAL question if
+        anything looks off — a bad rewrite must never hurt retrieval more than the
+        raw query would. Deterministic (temperature 0, fixed seed) so eval runs
+        stay reproducible.
+        """
+        recent = (chat_history or [])[-4:]   # last ~2 turns
+        convo = "\n".join(
+            f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content'][:300]}"
+            for m in recent
+        )
+        prompt = (
+            "Rewrite the user's follow-up question into a standalone question that "
+            "makes sense on its own, using the conversation for context. Resolve "
+            "pronouns and references (it, they, that, ...) to what they refer to. "
+            "Output ONLY the rewritten question on a single line — no preamble, no "
+            "quotes. If the question is already standalone, output it unchanged.\n\n"
+            f"Conversation:\n{convo}\n\n"
+            f"Follow-up: {question}\n"
+            "Standalone question:"
+        )
+        try:
+            text = self._raw_rewrite(prompt)
+        except Exception as e:
+            logger.warning("Query rewrite failed (%s) — using the original query.", e)
+            return question
+
+        rewritten = self._clean_rewrite(text)
+        # Guard rails: empty or implausibly long → distrust it, keep the original.
+        if not rewritten or len(rewritten) > max(80, len(question) * 4):
+            logger.info("Query rewrite discarded (implausible) — using original.")
+            return question
+        if rewritten.lower() != question.lower():
+            logger.info("Rewrote query %r -> %r", question, rewritten)
+        return rewritten
+
+    def _raw_rewrite(self, prompt: str) -> str:
+        """Run the rewrite prompt through the backend, returning the raw text.
+        Deterministic (temp 0, seed 0, 64-token cap). Overridden per backend."""
+        raise NotImplementedError
+
 
 # OllamaClient
 
@@ -444,32 +490,9 @@ class OllamaClient(_RagPromptMixin):
         except requests.exceptions.Timeout:
             yield "\n\n❌ Generation timed out. Try a smaller model or shorter context."
 
-    # Query rewriting
+    # Query rewriting — model call only; prompt + guard rails live in the mixin.
 
-    def rewrite_query(self, question: str, chat_history: List[Dict]) -> str:
-        """
-        Rewrite a conversational follow-up into a standalone query using the last
-        couple of turns. Returns the rewritten query, or the ORIGINAL question if
-        anything looks off — a bad rewrite must never hurt retrieval more than the
-        raw query would.
-
-        Deterministic (temperature 0, fixed seed) so eval runs stay reproducible.
-        """
-        recent = (chat_history or [])[-4:]   # last ~2 turns
-        convo = "\n".join(
-            f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content'][:300]}"
-            for m in recent
-        )
-        prompt = (
-            "Rewrite the user's follow-up question into a standalone question that "
-            "makes sense on its own, using the conversation for context. Resolve "
-            "pronouns and references (it, they, that, ...) to what they refer to. "
-            "Output ONLY the rewritten question on a single line — no preamble, no "
-            "quotes. If the question is already standalone, output it unchanged.\n\n"
-            f"Conversation:\n{convo}\n\n"
-            f"Follow-up: {question}\n"
-            "Standalone question:"
-        )
+    def _raw_rewrite(self, prompt: str) -> str:
         payload = {
             "model": self.model,
             "prompt": prompt,
@@ -477,24 +500,9 @@ class OllamaClient(_RagPromptMixin):
             "options": {"temperature": 0.0, "seed": 0, "num_predict": 64,
                         "num_ctx": self.num_ctx},
         }
-        try:
-            resp = requests.post(f"{self.base_url}/api/generate", json=payload, timeout=30)
-            resp.raise_for_status()
-            text = (resp.json().get("response") or "").strip()
-        except Exception as e:
-            logger.warning("Query rewrite failed (%s) — using the original query.", e)
-            return question
-
-        rewritten = self._clean_rewrite(text)
-
-        # Guard rails: empty or implausibly long → distrust it, keep the original.
-        if not rewritten or len(rewritten) > max(80, len(question) * 4):
-            logger.info("Query rewrite discarded (implausible) — using original.")
-            return question
-
-        if rewritten.lower() != question.lower():
-            logger.info("Rewrote query %r -> %r", question, rewritten)
-        return rewritten
+        resp = requests.post(f"{self.base_url}/api/generate", json=payload, timeout=30)
+        resp.raise_for_status()
+        return (resp.json().get("response") or "").strip()
 
 
 # LlamaCppClient
@@ -612,46 +620,13 @@ class LlamaCppClient(_RagPromptMixin):
             if token:
                 yield token
 
-    # Query rewriting (identical guard rails to the Ollama path)
+    # Query rewriting — model call only; prompt + guard rails live in the mixin.
 
-    def rewrite_query(self, question: str, chat_history: List[Dict]) -> str:
-        """
-        Rewrite a conversational follow-up into a standalone query. Returns the
-        ORIGINAL question if anything looks off — a bad rewrite must never hurt
-        retrieval more than the raw query would. Deterministic (temp 0, seed 0).
-        """
-        recent = (chat_history or [])[-4:]
-        convo = "\n".join(
-            f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content'][:300]}"
-            for m in recent
+    def _raw_rewrite(self, prompt: str) -> str:
+        out = self._get_llama().create_completion(
+            prompt=prompt, temperature=0.0, seed=0, max_tokens=64,
         )
-        prompt = (
-            "Rewrite the user's follow-up question into a standalone question that "
-            "makes sense on its own, using the conversation for context. Resolve "
-            "pronouns and references (it, they, that, ...) to what they refer to. "
-            "Output ONLY the rewritten question on a single line — no preamble, no "
-            "quotes. If the question is already standalone, output it unchanged.\n\n"
-            f"Conversation:\n{convo}\n\n"
-            f"Follow-up: {question}\n"
-            "Standalone question:"
-        )
-        try:
-            llama = self._get_llama()
-            out = llama.create_completion(
-                prompt=prompt, temperature=0.0, seed=0, max_tokens=64,
-            )
-            text = (out["choices"][0]["text"] or "").strip()
-        except Exception as e:
-            logger.warning("Query rewrite failed (%s) — using the original query.", e)
-            return question
-
-        rewritten = self._clean_rewrite(text)
-        if not rewritten or len(rewritten) > max(80, len(question) * 4):
-            logger.info("Query rewrite discarded (implausible) — using original.")
-            return question
-        if rewritten.lower() != question.lower():
-            logger.info("Rewrote query %r -> %r", question, rewritten)
-        return rewritten
+        return (out["choices"][0]["text"] or "").strip()
 
 
 # Backend factory

@@ -16,7 +16,7 @@ so if the payload is neutralised here it is neutralised on screen.
 from src.ui import (
     _esc,
     _user_bubble_html,
-    _assistant_bubble_html,
+    _prose_html,
     _source_block_html,
     _file_row_html,
 )
@@ -80,16 +80,17 @@ def test_attribute_breakout_is_escaped():
     assert "&quot;" in out
 
 
-def test_assistant_formatting_preserved():
+def test_assistant_prose_formatting_preserved():
     """
-    Assistant output is trusted for FORMATTING (newlines -> <br>) but still
-    escaped, so a document quoted back by the model can't inject either.
+    Assistant prose is trusted for FORMATTING (newlines -> <br>) but still
+    escaped, so a document quoted back by the model can't inject either. This is
+    the exact helper _render_answer feeds into the bubble.
     """
-    out = _assistant_bubble_html("Line one\nLine two")
+    out = _prose_html("Line one\nLine two")
     assert "<br>" in out, "newline formatting was dropped"
     assert "Line one" in out and "Line two" in out
 
-    dangerous = _assistant_bubble_html("see <script>alert(1)</script>")
+    dangerous = _prose_html("see <script>alert(1)</script>")
     assert "<script" not in dangerous
     assert "&lt;script&gt;" in dangerous
 

@@ -2,7 +2,6 @@
 Benchmark for the RAG pipeline. Goes through RAGPipeline.retrieve() and .query(),
 so it measures what the app does.
 
-    python eval/fetch_corpus.py              # once: downloads the PDFs
     python eval/run_eval.py                  # retrieval only, no LLM, ~2 min
     python eval/run_eval.py --gate           # same, exit 1 below the minimums
     python eval/run_eval.py --answers 40     # also answer 40 questions with the LLM
@@ -147,8 +146,6 @@ def main():
     args = ap.parse_args()
 
     corpus = sorted(glob(os.path.join(HERE, "corpus", "*.txt")) + glob(os.path.join(HERE, "corpus", "pdf", "*.pdf")))
-    if not any(f.endswith(".pdf") for f in corpus):
-        sys.exit("No PDFs found. Run: python eval/fetch_corpus.py")
     with open(os.path.join(HERE, "golden_set.json"), encoding="utf-8") as f:
         questions = json.load(f)["questions"]
 

@@ -110,7 +110,6 @@ Run the tests with `python -m pytest tests/`. To measure search quality on 124
 questions over real PDFs:
 
 ```bash
-python eval/fetch_corpus.py          # once, ~12 MB
 python eval/run_eval.py              # add --answers 40 to test the language model too
 ```
 

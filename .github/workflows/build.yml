@@ -80,9 +80,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           QWENRAG_BENCHMARK: ${{ github.workspace }}
-        run: |
-          python eval/fetch_corpus.py
-          ./dist/QwenRAG/QwenRAG
+        run: ./dist/QwenRAG/QwenRAG
 
       # Package. Linux → AppImage (double-click) + tarball; Windows → zip.
       # (Inno Setup installer for Windows is the next polish step — see PACKAGING.md.)

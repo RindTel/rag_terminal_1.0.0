@@ -25,16 +25,13 @@ jobs:
 
       - run: pip install -r requirements.txt -c constraints.txt
 
-      - name: Cache models and benchmark PDFs
+      - name: Cache models
         uses: actions/cache@v4
         with:
-          path: |
-            .model-cache
-            eval/corpus/pdf
-          key: test-data-${{ hashFiles('config.py', 'eval/fetch_corpus.py') }}
+          path: .model-cache
+          key: models-${{ hashFiles('config.py') }}
 
       - run: python -m pytest tests/ -q
 
       # Fails if retrieval drops below the minimums in run_eval.py.
-      - run: python eval/fetch_corpus.py
       - run: python eval/run_eval.py --gate

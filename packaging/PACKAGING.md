@@ -39,7 +39,6 @@ the build here instead of shipping. Validated on Linux with the network cut
 
 Then the retrieval benchmark runs on the same frozen bundle:
 
-    python eval/fetch_corpus.py                            # once
     QWENRAG_BENCHMARK="$PWD" ./dist/QwenRAG/QwenRAG        # exit 0 = pass
 
 The worst bug so far (half of every chunk ignored) existed only in the packaged app, so

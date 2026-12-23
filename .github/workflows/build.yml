@@ -23,9 +23,9 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"   # settled Python with prebuilt wheels for every dep
 
@@ -45,7 +45,7 @@ jobs:
 
       # The 1.3 GB GGUF dominates fetch time — cache it across runs.
       - name: Cache bundled models
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: resources
           key: resources-${{ hashFiles('packaging/fetch_resources.py') }}
@@ -94,7 +94,7 @@ jobs:
         if: runner.os == 'Windows'
         run: Compress-Archive -Path dist/QwenRAG -DestinationPath ${{ matrix.artifact }}.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: |

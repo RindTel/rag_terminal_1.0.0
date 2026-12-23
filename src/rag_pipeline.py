@@ -10,14 +10,18 @@ RAG lifecycle: ingest documents, retrieve relevant chunks, generate answers.
 
 import os
 import re
+import json
+import time
 import logging
-from dataclasses import dataclass
-from typing import List, Dict, Optional, Tuple
+import threading
+from dataclasses import dataclass, field
+from typing import Callable, List, Dict, Optional, Tuple
 
 import config
 from .document_processor import DocumentProcessor
+from .hybrid_retriever import hybrid_search
 from .vector_store import VectorStore
-from .llm_client import create_llm_client
+from .llm_client import SUMMARY_SYSTEM_PROMPT, PromptBuild, check_citations, create_llm_client
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +29,7 @@ logger = logging.getLogger(__name__)
 # from parametric memory while appearing to cite the user's documents.
 
 NO_DOCUMENTS_MESSAGE = (
-    "⚠️ No documents are indexed yet. Please upload and index some files first."
+    "No documents are indexed yet. Please upload and index some files first."
 )
 
 NO_RELEVANT_CONTEXT_MESSAGE = (
@@ -35,10 +39,40 @@ NO_RELEVANT_CONTEXT_MESSAGE = (
     "your documents. Try rephrasing, or index a document that covers this topic."
 )
 
-# The LLM abstains from a grounded answer using this phrase (SYSTEM_PROMPT rule #2).
-# We control that string, so a substring match is a reliable abstention signal — it
-# triggers the general-knowledge fallback when config.GENERAL_FALLBACK is on.
-_ABSTAIN_MARKER = "couldn't find a clear answer"
+# How a model says "not in the documents". SYSTEM_PROMPT asks for one exact sentence,
+# but models paraphrase it. Only an answer that OPENS this way counts, so
+# "The rate is 67 cents. The text does not mention 2025." is still an answer.
+_REFUSAL = re.compile(
+    r"(could not|couldn't|cannot|can't|unable to) (find|locate|determine|answer)"
+    r"|(context|document|excerpt|text|information)s?\b[^.]*\b(do|does|did)(n't| not) (\w+ )?"
+    r"(contain|provide|mention|include|specify|state|say|answer|identify|define|list)"
+    r"|\b(is|are|was|were)(n't| not) (\w+ )?(mentioned|provided|specified|stated|included|found|given|defined)"
+    r"|\b(no|not enough|insufficient) (\w+ )?(information|mention|details?)\b"
+    r"|\bthere is no (specific|explicit|mention)",
+    re.I,
+)
+_HOLD_CHARS = 120       # shown only once this much proves it is not a refusal
+
+
+def _first_sentence(text: str) -> str:
+    return re.split(r"(?<=[.!?])\s", text.strip().replace("’", "'").replace("*", ""), maxsplit=1)[0]
+
+
+def is_refusal(answer: str) -> bool:
+    return bool(_REFUSAL.search(_first_sentence(answer)))
+
+
+def _hide_refusals(on_token):
+    """Wrap on_token so that a refusal is not shown: general knowledge may replace it."""
+    if on_token is None:
+        return None
+
+    def show(text):
+        opening = _first_sentence(text)
+        settled = len(opening) < len(text.strip()) or len(opening) >= _HOLD_CHARS
+        if settled and not _REFUSAL.search(opening):
+            on_token(text)
+    return show
 
 # Result dataclass
 
@@ -50,9 +84,12 @@ class RAGResult:
     sources: List[Dict]                 # list of chunk metadata dicts
     query: str
     retrieved_count: int
+    cited: List[int] = field(default_factory=list)      # numbers of the sources the answer cites
     grounded: bool = True               # False => not derived from documents
     no_retrieval: bool = False          # True  => retrieval returned nothing
     general_fallback: bool = False      # True  => answered from general knowledge
+    # What fit the token budget and what was dropped. None => no context was built.
+    prompt_build: Optional[PromptBuild] = None
 
     def __repr__(self):
         return (f"<RAGResult query={self.query!r} sources={self.retrieved_count} "
@@ -85,21 +122,25 @@ class RAGPipeline:
         """
         Args:
             uploads_dir:          Where uploaded files are stored.
-            vectorstore_dir:      Where the FAISS index is persisted.
+            vectorstore_dir:      Where the index is stored.
             llm_model:            Ollama model to use for generation.
             chunk_tokens:         Tokens per chunk, measured with the EMBEDDING
                                   model's tokenizer. Must stay under the encoder's
-                                  ceiling (256 for MiniLM) or text is silently
-                                  dropped at embed time.
+                                  limit (config.EMBED_MAX_SEQ).
             chunk_overlap_tokens: Token overlap between consecutive chunks.
             top_k:                Number of chunks to retrieve per query.
             score_threshold:      Minimum cosine similarity to include a chunk.
-            embedding_model:      sentence-transformers model for embeddings.
+            embedding_model:      fastembed model for embeddings.
 
         Every argument defaults to the matching value in config.py (which in turn
         honours env vars). Passing an argument explicitly overrides config — that
         is how the eval harness pins settings without touching the file.
         """
+        # One pipeline serves every browser tab, each on its own thread. This lets one
+        # upload, delete or reindex run at a time. Questions never wait for it: the
+        # store and the LLM client have their own locks.
+        self._changes = threading.Lock()
+
         self.uploads_dir  = uploads_dir if uploads_dir is not None else config.UPLOADS_DIR
         self.top_k        = top_k if top_k is not None else config.TOP_K
         self.score_threshold = (
@@ -112,22 +153,19 @@ class RAGPipeline:
 
         os.makedirs(self.uploads_dir, exist_ok=True)
 
-        # VectorStore first: it owns the embedding model, and the chunker must
-        # size chunks with THAT model's tokenizer rather than guessing.
+        chunk_tokens = chunk_tokens if chunk_tokens is not None else config.CHUNK_TOKENS
+        overlap = chunk_overlap_tokens if chunk_overlap_tokens is not None else config.CHUNK_OVERLAP_TOKENS
         self.vector_store = VectorStore(
             store_dir=vectorstore_dir,
-            model_name=embedding_model if embedding_model is not None else config.EMBEDDING_MODEL,
+            model_name=embedding_model,
+            settings=f"{chunk_tokens}/{overlap}",
         )
+        # The chunker sizes chunks with the embedding model's own tokenizer.
         self.processor = DocumentProcessor(
-            chunk_tokens=(
-                chunk_tokens if chunk_tokens is not None else config.CHUNK_TOKENS
-            ),
-            chunk_overlap_tokens=(
-                chunk_overlap_tokens if chunk_overlap_tokens is not None
-                else config.CHUNK_OVERLAP_TOKENS
-            ),
             tokenizer_provider=self.vector_store.get_tokenizer,
             max_seq_provider=self.vector_store.get_max_seq_length,
+            chunk_tokens=chunk_tokens,
+            chunk_overlap_tokens=overlap,
         )
         # Backend chosen by config.LLM_BACKEND: OllamaClient in dev, LlamaCppClient
         # in the packaged app. The model arg is honoured by the Ollama backend and
@@ -152,50 +190,76 @@ class RAGPipeline:
                                for reporting progress to the UI.
 
         Returns:
-            (total_chunks_added, list_of_errors)
+            (total_chunks_added, problems to show the user)
         """
         total_added = 0
         errors: List[str] = []
+        with self._changes:
+            for path, chunks, error in self._read(file_paths, progress_callback):
+                try:
+                    if error:
+                        raise error
+                    total_added += self.vector_store.upsert_chunks(chunks)
+                    errors += self._page_warning(path)
+                except Exception as e:
+                    errors.append(self._file_error(path, e))
+        return total_added, errors
 
+    def _read(self, file_paths, progress_callback):
+        """Yield (path, chunks, error) per file, reporting progress."""
         for i, path in enumerate(file_paths):
-            filename = os.path.basename(path)
             if progress_callback:
-                progress_callback(i, len(file_paths), filename)
-
+                progress_callback(i, len(file_paths), os.path.basename(path))
             try:
-                chunks = self.processor.process_file(path)
-                # upsert, not add: re-indexing a file must REPLACE its chunks,
-                # not stack a second copy of them on top of the first.
-                added  = self.vector_store.upsert_chunks(chunks)
-                total_added += added
-                logger.info(f"Ingested '{filename}': {added} chunks.")
+                yield path, self.processor.process_file(path), None
             except Exception as e:
-                msg = f"Error processing '{filename}': {e}"
-                logger.error(msg)
-                errors.append(msg)
-
-      
-        self.vector_store.save()
-
+                yield path, None, e
         if progress_callback:
             progress_callback(len(file_paths), len(file_paths), "done")
 
-        return total_added, errors
+    def _page_warning(self, path) -> List[str]:
+        """The file is indexed, but say so if some of it could not be read."""
+        pages, total = self.processor.unreadable_pages(path)
+        if not pages:
+            return []
+        listed = ", ".join(map(str, pages[:10])) + (" ..." if len(pages) > 10 else "")
+        return [f"'{os.path.basename(path)}' was indexed without {len(pages)} of its {total} pages, "
+                f"because they are images: {listed}"]
+
+    @staticmethod
+    def _file_error(path, e) -> str:
+        msg = f"Error processing '{os.path.basename(path)}': {e}"
+        logger.error(msg)
+        return msg
 
     def reindex_all(self, progress_callback=None) -> Tuple[int, List[str]]:
         """
-        Wipe the current index and re-process all files in uploads_dir.
-        Useful if settings (chunk_tokens, embedding model) have changed.
+        Rebuild the index from all files in uploads_dir.
+
+        Everything is read and embedded first, then swapped in at once, so questions
+        keep working on the old index meanwhile. All or nothing for documents already
+        indexed: if any of them fails, the old index stays. A bad file that was never
+        indexed is reported but does not block the rebuild.
         """
-        self.vector_store.clear()
-        files = self._get_all_upload_paths()
-        if not files:
-            # clear() only wipes memory. Without this save(), the stale index
-            # stays on disk and every document comes back on the next launch.
-            logger.warning("No files in uploads directory to reindex — clearing the index.")
-            self.vector_store.save()
-            return 0, []
-        return self.ingest_files(files, progress_callback)
+        with self._changes:
+            files = self._get_all_upload_paths()
+            indexed = set(self.get_indexed_files())
+            prepared, errors, failed = [], [], set()
+            for path, chunks, error in self._read(files, progress_callback):
+                try:
+                    if error:
+                        raise error
+                    prepared += self.vector_store.prepare(chunks)
+                    errors += self._page_warning(path)
+                except Exception as e:
+                    errors.append(self._file_error(path, e))
+                    failed.add(os.path.basename(path))
+
+            if failed & indexed or (files and not prepared):
+                errors.append("Reindex cancelled. The previous index was kept.")
+                logger.error(errors[-1])
+                return 0, errors
+            return self.vector_store.replace_all(prepared), errors
 
     # Retrieval 
 
@@ -233,12 +297,14 @@ class RAGPipeline:
         query: str,
         top_k: Optional[int] = None,
         chat_history: Optional[List[Dict]] = None,
+        source_file: Optional[str] = None,
     ) -> List[Tuple[Dict, float]]:
         """
         Return the most relevant chunks for a query.
 
         If chat_history is given and the query looks like a follow-up, it is first
-        rewritten into a standalone query (see _maybe_rewrite_query).
+        rewritten into a standalone query (see _maybe_rewrite_query). source_file
+        limits the search to one document.
 
         Returns:
             List of (chunk_dict, score) sorted by relevance.
@@ -247,21 +313,9 @@ class RAGPipeline:
         query = self._maybe_rewrite_query(query, chat_history)
 
         if config.HYBRID_RETRIEVAL:
-            return self._get_hybrid().search(query, top_k=k)
-
-        # Pure-vector path — unchanged, and exactly what runs when the flag is off.
-        return self.vector_store.search(
-            query,
-            top_k=k,
-            score_threshold=self.score_threshold,
-        )
-
-    def _get_hybrid(self):
-        """Lazily build the hybrid retriever (defers the reranker load until needed)."""
-        if getattr(self, "_hybrid", None) is None:
-            from .hybrid_retriever import HybridRetriever
-            self._hybrid = HybridRetriever(self.vector_store)
-        return self._hybrid
+            return hybrid_search(self.vector_store, query, k, source_file)
+        return self.vector_store.search(query, top_k=k, score_threshold=self.score_threshold,
+                                        source_file=source_file)
 
     # Full RAG query
 
@@ -269,158 +323,147 @@ class RAGPipeline:
         self,
         question: str,
         chat_history: Optional[List[Dict]] = None,
-        stream: bool = False,
-    ):
+        top_k: Optional[int] = None,
+        general_fallback: Optional[bool] = None,
+        source_file: Optional[str] = None,
+        on_token: Optional[Callable[[str], None]] = None,
+    ) -> RAGResult:
         """
-        Full RAG query: retrieve → build prompt → generate answer.
+        Answer a question from the documents.
 
-        Args:
-            question:     The user's question.
-            chat_history: Previous chat turns for context.
-            stream:       If True, returns a generator of text tokens.
-                          If False, returns a RAGResult object.
+        If the model finds no answer in them, answer from general knowledge (labelled)
+        when general_fallback is on, else return the refusal.
 
-        Returns:
-            RAGResult (stream=False) or generator (stream=True).
-            When streaming, call get_last_sources() afterwards.
+        top_k and general_fallback default to the pipeline and config. source_file limits
+        the search to one document. on_token is called with the answer so far as it grows.
         """
-        self._last_sources = []
-        self._last_no_retrieval = False
-        self._last_prompt_build = None
-        self._last_general_fallback = False
+        trace = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "question": question,
+                 "source_file": source_file, "model": self.llm.model}
+        started = time.perf_counter()
+        try:
+            result = self._answer(question, chat_history, top_k, general_fallback, source_file,
+                                  on_token, trace)
+            trace["outcome"] = (
+                "general" if result.general_fallback else "nothing found" if result.no_retrieval
+                else "refused" if is_refusal(result.answer) else "answered")
+            return result
+        except BaseException as e:      # includes Streamlit's stop and rerun signals
+            trace["outcome"] = f"stopped: {type(e).__name__}"
+            raise
+        finally:
+            trace["total_s"] = round(time.perf_counter() - started, 2)
+            self._log_query(trace)
 
-        # No grounded answer is possible (empty index or nothing retrieved). Either
-        # fall back to general knowledge (clearly labelled) or refuse.
-        if self.vector_store.chunk_count() == 0:
-            logger.warning("NO_RETRIEVAL (empty index) query=%r", question)
-            return self._no_ground(question, NO_DOCUMENTS_MESSAGE, chat_history, stream)
+    def _log_query(self, trace: dict):
+        if not config.QUERY_LOG:
+            return
+        path = os.path.join(self.vector_store.store_dir, "queries.jsonl")
+        try:
+            if os.path.exists(path) and os.path.getsize(path) > config.QUERY_LOG_MAX_BYTES:
+                os.replace(path, path + ".old")
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(trace, ensure_ascii=False) + "\n")
+        except OSError as e:            # a full disk must not cost the user their answer
+            logger.warning("Could not write the query log: %s", e)
 
-        hits = self.retrieve(question, chat_history=chat_history)
-        chunks = [chunk for chunk, _ in hits]
-        self._last_sources = chunks  # Cache for streaming mode
+    def _answer(self, question, chat_history, top_k, general_fallback, source_file, on_token,
+                trace) -> RAGResult:
+        fallback = config.GENERAL_FALLBACK if general_fallback is None else general_fallback
+        k = top_k or self.top_k
 
-        if not chunks:
-            logger.warning(
-                "NO_RETRIEVAL (no chunk >= score_threshold=%s) query=%r",
-                self.score_threshold, question,
-            )
-            return self._no_ground(question, NO_RELEVANT_CONTEXT_MESSAGE, chat_history, stream)
+        hits, message = [], NO_DOCUMENTS_MESSAGE
+        if self.vector_store.chunk_count() > 0:
+            started = time.perf_counter()
+            search = self._maybe_rewrite_query(question, chat_history)
+            hits = self.retrieve(search, top_k=k, source_file=source_file)
+            trace.update(
+                searched_for=search, search_s=round(time.perf_counter() - started, 2),
+                hits=[{"file": c["source_file"], "page": c.get("page_number"),
+                       "chunk": c.get("chunk_index"), "score": round(float(score), 3)} for c, score in hits])
+            message = NO_RELEVANT_CONTEXT_MESSAGE
+        if not hits:
+            logger.warning("NO_RETRIEVAL query=%r", question)
+            if fallback:
+                return self._general_answer(question, chat_history, on_token, no_retrieval=True)
+            return RAGResult(answer=message, sources=[], query=question, retrieved_count=0,
+                             grounded=False, no_retrieval=True)
 
-        build = self.llm.assemble(
-            question=question,
-            retrieved_chunks=chunks,
-            chat_history=chat_history,
-        )
+        build = self.llm.assemble(question=question, retrieved_chunks=[chunk for chunk, _ in hits],
+                                  chat_history=chat_history)
+        started = time.perf_counter()
+        answer = self.llm.generate(build.prompt, on_token=_hide_refusals(on_token) if fallback else on_token)
+        trace.update(chunks_used=len(build.used_chunks), prompt_tokens=build.est_tokens,
+                     generate_s=round(time.perf_counter() - started, 2))
+        if fallback and is_refusal(answer):
+            return self._general_answer(question, chat_history, on_token, prompt_build=build)
+        # Cite what the model actually SAW: a chunk that did not fit the prompt must not
+        # be credited.
+        answer, cited = check_citations(answer, len(build.used_chunks))
+        return RAGResult(answer=answer, cited=cited, sources=build.used_chunks, query=question,
+                         retrieved_count=len(build.used_chunks), prompt_build=build)
 
-        # Cite what the model actually SAW, not everything retrieval returned.
-        # If the budgeter dropped a chunk, listing it as a source would credit
-        # the answer to evidence that never reached the model.
-        self._last_sources = build.used_chunks
-        self._last_prompt_build = build
-
-        # Streaming path keeps the grounded stream unchanged (abstention→fallback is
-        # only wired through the non-streaming path the UI uses).
-        if stream:
-            return self.llm.generate_stream(build.prompt)
-
-        answer = self.llm.generate(build.prompt)
-
-        # The context was retrieved but didn't actually answer the question. If the
-        # fallback is on, answer from general knowledge instead — clearly labelled.
-        if config.GENERAL_FALLBACK and self._is_abstention(answer):
-            logger.info("Grounded answer abstained — using general-knowledge fallback.")
-            return self._general_answer(question, chat_history)
-
+    def _general_answer(self, question: str, chat_history, on_token=None, no_retrieval: bool = False,
+                        prompt_build: Optional[PromptBuild] = None) -> RAGResult:
+        """
+        An answer from the model's own knowledge, flagged as ungrounded. no_retrieval is
+        True when the search returned nothing, False when it did but held no answer.
+        """
         return RAGResult(
-            answer=answer,
-            sources=build.used_chunks,
-            query=question,
-            retrieved_count=len(build.used_chunks),
-        )
-
-    @staticmethod
-    def _is_abstention(answer: str) -> bool:
-        """True if a grounded answer is the system prompt's 'no clear answer' refusal."""
-        return _ABSTAIN_MARKER in (answer or "").lower()
-
-    def _general_answer(self, question: str, chat_history, no_retrieval: bool = False):
-        """
-        Non-streaming general-knowledge answer, flagged as ungrounded. `no_retrieval`
-        is True when this replaces an empty/failed retrieval, False when it replaces
-        an abstained grounded answer (retrieval happened, it just didn't answer).
-        """
-        self._last_general_fallback = True
-        self._last_sources = []
-        answer = self.llm.generate_general(question, chat_history)
-        return RAGResult(
-            answer=answer,
+            answer=self.llm.generate_general(question, chat_history, on_token=on_token),
             sources=[],
             query=question,
             retrieved_count=0,
             grounded=False,
             no_retrieval=no_retrieval,
             general_fallback=True,
+            prompt_build=prompt_build,
         )
 
-    def _no_ground(self, question: str, refusal: str, chat_history, stream: bool):
-        """
-        Reached when no grounded answer is possible. With GENERAL_FALLBACK on,
-        answer from general knowledge (labelled); otherwise refuse as before.
-        """
-        self._last_no_retrieval = True
-        if config.GENERAL_FALLBACK:
-            if stream:
-                self._last_general_fallback = True
-                self._last_sources = []
-                from .llm_client import GENERAL_SYSTEM_PROMPT
-                hist = self.llm._format_history(chat_history)
-                prompt = f"{hist}QUESTION: {question}\n\nAnswer:"
-                return self.llm.generate_stream(prompt, system=GENERAL_SYSTEM_PROMPT)
-            return self._general_answer(question, chat_history, no_retrieval=True)
-        return self._refuse(question, refusal, stream)
+    # Summaries
 
-    def _refuse(self, question: str, message: str, stream: bool):
-        """
-        Return a refusal without invoking the LLM.
+    def summary_parts(self, source_file: str) -> List[str]:
+        """The whole document, split into pieces that each fit one prompt."""
+        return self._pack([c["text"] for c in self.vector_store.all_chunks(source_file)])
 
-        Shaped to match query()'s return contract so callers need no special
-        casing: a generator when streaming, a RAGResult otherwise.
-        """
-        if stream:
-            def _gen():
-                yield message
-            return _gen()
-        return RAGResult(
-            answer=message,
-            sources=[],
-            query=question,
-            retrieved_count=0,
-            grounded=False,
-            no_retrieval=True,
-        )
+    def _pack(self, texts: List[str]) -> List[str]:
+        room = self.llm.prompt_budget() - self.llm.count_tokens(SUMMARY_SYSTEM_PROMPT) - 100
+        parts, size = [], room
+        for text in texts:
+            cost = self.llm.count_tokens(text) + 2
+            if size + cost > room:
+                parts.append([])
+                size = 0
+            parts[-1].append(text)
+            size += cost
+        return ["\n\n".join(p) for p in parts]
 
-    def get_last_sources(self) -> List[Dict]:
-        """Return the chunks used in the most recent streaming query."""
-        return getattr(self, "_last_sources", [])
-
-    def last_prompt_build(self):
+    def summarize(self, source_file: str, on_token=None, on_progress=None) -> RAGResult:
         """
-        The PromptBuild from the most recent query — how many retrieved chunks
-        actually fit the token budget, and how many were dropped. Lets the UI
-        surface budget-driven truncation instead of hiding it.
+        Summarise a whole document. A long one is read part by part, and the notes are
+        then summarised. on_progress(done, total) is called before each part.
         """
-        return getattr(self, "_last_prompt_build", None)
-
-    def last_was_no_retrieval(self) -> bool:
-        """
-        True if the most recent query retrieved nothing. Lets streaming callers
-        (the UI) flag the turn as ungrounded.
-        """
-        return getattr(self, "_last_no_retrieval", False)
-
-    def last_was_general_fallback(self) -> bool:
-        """True if the most recent query answered from general knowledge (labelled)."""
-        return getattr(self, "_last_general_fallback", False)
+        parts = self.summary_parts(source_file)
+        if not parts:
+            raise ValueError(f"'{source_file}' is not indexed.")
+        total = len(parts)
+        while len(parts) > 1:
+            notes = []
+            for i, part in enumerate(parts):
+                if on_progress:
+                    on_progress(i, len(parts))
+                notes.append(self.llm.generate(
+                    f"PART {i + 1} OF {len(parts)} OF '{source_file}':\n\n{part}\n\n"
+                    "List the key points of this part in at most 5 short bullets:", SUMMARY_SYSTEM_PROMPT))
+            packed = self._pack(notes)
+            if len(packed) >= len(parts):       # notes no shorter than the text: stop here
+                packed = packed[:1]
+            parts = packed
+        kind = "NOTES COVERING ALL" if total > 1 else "TEXT"
+        answer = self.llm.generate(
+            f"{kind} OF '{source_file}':\n\n{parts[0]}\n\n"
+            "Summarise the document: one sentence saying what it is, then its key points as bullets:",
+            SUMMARY_SYSTEM_PROMPT, on_token)
+        return RAGResult(answer=answer, sources=[], query=f"Summarise {source_file}", retrieved_count=total)
 
     # File management
 
@@ -428,7 +471,13 @@ class RAGPipeline:
         """
         Save a Streamlit UploadedFile to uploads_dir.
         Returns the full path to the saved file.
+
+        The name comes from the client, so only its last component is used:
+        "../../x.txt" must not escape uploads_dir.
         """
+        filename = os.path.basename(filename.replace("\\", "/"))
+        if filename in ("", ".", ".."):
+            raise ValueError("Upload has no usable filename.")
         dest = os.path.join(self.uploads_dir, filename)
         with open(dest, "wb") as f:
             f.write(file_obj.read())
@@ -439,15 +488,13 @@ class RAGPipeline:
         Remove a file from disk AND remove its chunks from the index.
         Returns True on success.
         """
-      
-        self.vector_store.remove_files({filename})
-        self.vector_store.save()
-
-        path = os.path.join(self.uploads_dir, filename)
-        if os.path.exists(path):
-            os.remove(path)
-            return True
-        return False
+        with self._changes:
+            self.vector_store.remove_files({filename})
+            path = os.path.join(self.uploads_dir, filename)
+            if os.path.exists(path):
+                os.remove(path)
+                return True
+            return False
 
     def get_indexed_files(self) -> List[str]:
         """Return all filenames currently in the vector index."""
@@ -479,13 +526,30 @@ class RAGPipeline:
 
     # Persistence 
 
-    def load(self) -> bool:
-        """Load an existing vector store from disk. Returns True if found."""
-        return self.vector_store.load()
+    @property
+    def needs_reindex(self) -> bool:
+        """The stored index is from an older version, or from other settings."""
+        store = self.vector_store
+        return store.outdated or (store.is_empty() and bool(store.legacy_files()))
 
-    def save(self):
-        """Persist the current vector store to disk."""
-        self.vector_store.save()
+    def load(self) -> bool:
+        """
+        Get the index ready. Returns True if it holds anything.
+
+        An outdated or damaged index is rebuilt from the uploaded files. If an original
+        is gone that would lose the document, so then it is left to the user (REINDEX).
+        """
+        store = self.vector_store
+        if self.needs_reindex or store.recovered:
+            known = set(store.get_indexed_files()) | store.legacy_documents()
+            missing = known - {f["name"] for f in self.get_uploaded_files()}
+            if missing:
+                logger.warning("The index is outdated, but these originals are gone, so it was not "
+                               "rebuilt: %s. REINDEX drops them.", ", ".join(sorted(missing)))
+            else:
+                logger.warning("The index is outdated. Rebuilding it from the uploaded files ...")
+                self.reindex_all()
+        return not store.is_empty()
 
     # Helpers
 
@@ -494,11 +558,12 @@ class RAGPipeline:
         return [f["path"] for f in self.get_uploaded_files()]
 
     def get_llm_status(self) -> Dict:
-        """Check if Ollama is running and the model is available."""
+        """Check that the LLM backend is reachable and its model is available."""
         running = self.llm.is_available()
         model_ready = self.llm.is_model_pulled() if running else False
         models = self.llm.list_models() if running else []
         return {
+            "backend":     config.LLM_BACKEND.lower(),
             "running":     running,
             "model_ready": model_ready,
             "model":       self.llm.model,

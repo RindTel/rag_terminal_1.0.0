@@ -19,7 +19,7 @@ ICONS="$HOME/.local/share/icons"
 BIN="$HOME/.local/bin"
 mkdir -p "$HOME/.local/opt" "$APPS" "$ICONS" "$BIN"
 
-echo "Installing bundle -> $OPT (this copies ~2.6 GB) ..."
+echo "Installing bundle -> $OPT (this copies ~2 GB) ..."
 if [ "$SRC" != "$OPT" ]; then
   rm -rf "$OPT"
   cp -r "$SRC" "$OPT"

@@ -46,7 +46,7 @@ def _prose_html(text: str) -> str:
     return _esc(text).replace("\n", "<br>")
 
 
-def _querying_indicator_html() -> str:
+def _querying_indicator_html(label: str = "SEARCHING DOCUMENTS") -> str:
     """
     Reusable in-flight loading indicator. Shaped like an assistant bubble (same
     '// OUTPUT' label + bubble box) so it sits exactly where the answer will land —
@@ -57,12 +57,20 @@ def _querying_indicator_html() -> str:
         '<div class="msg-assistant">'
         '<div class="msg-role-label">// OUTPUT</div>'
         '<div class="bubble-assistant">'
-        '<span class="querying-label">&#9656; QUERYING VECTOR INDEX'
+        f'<span class="querying-label">&#9656; {_esc(label)}'
         '<span class="querying-dots"><span>.</span><span>.</span><span>.</span></span>'
         '</span>'
         '<div class="querying-skeleton"></div>'
         '<div class="querying-skeleton short"></div>'
         '</div></div>'
+    )
+
+
+def _streaming_html(text: str) -> str:
+    """The answer so far. Code blocks get their own box once it is complete."""
+    return (
+        '<div class="msg-assistant"><div class="msg-role-label">// OUTPUT</div>'
+        f'<div class="bubble-assistant">{_prose_html(text)}<span class="cursor">_</span></div></div>'
     )
 
 
@@ -136,13 +144,13 @@ def _render_answer(content: str, fadein: bool):
         )
 
 
-def _source_block_html(i: int, src: dict) -> str:
+def _source_block_html(i: int, src: dict, cited: bool = False) -> str:
     page = f" | PG.{int(src['page_number'])}" if src.get("page_number") else ""
     text = src["text"]
     preview = text[:400] + ("..." if len(text) > 400 else "")
     return (
         '<div class="source-crt">'
-        f'<div class="source-crt-header">REF {int(i)}: {_esc(src["source_file"])}{page}</div>'
+        f'<div class="source-crt-header">REF {int(i)}: {_esc(src["source_file"])}{page}{" | CITED" if cited else ""}</div>'
         f'{_esc(preview)}'
         '</div>'
     )
@@ -159,21 +167,26 @@ def _file_row_html(finfo: dict) -> str:
 
 # Session state
 
+@st.cache_resource(show_spinner="PREPARING DOCUMENTS...")
+def _shared_pipeline() -> RAGPipeline:
+    """
+    One pipeline for the whole server. A pipeline per tab meant a model reload on
+    every refresh, and tabs overwriting each other's index on save.
+    """
+    # No args: every default comes from config.py (and its env overrides).
+    pipeline = RAGPipeline()
+    pipeline.load()
+    return pipeline
+
 def _init_state():
-    if "pipeline" not in st.session_state:
-        # No args: every default now comes from config.py (and its env overrides).
-        pipeline = RAGPipeline()
-        pipeline.load()
-        st.session_state["pipeline"] = pipeline
     if "chat_history" not in st.session_state:
         st.session_state["chat_history"] = []
-    if "llm_model" not in st.session_state:
-        st.session_state["llm_model"] = config.OLLAMA_MODEL
     if "top_k" not in st.session_state:
         st.session_state["top_k"] = config.TOP_K
-
-def _get_pipeline() -> RAGPipeline:
-    return st.session_state["pipeline"]
+    if "source_file" not in st.session_state:
+        st.session_state["source_file"] = None      # None: search every document
+    if "general_fallback" not in st.session_state:
+        st.session_state["general_fallback"] = config.GENERAL_FALLBACK
 
 def _fmt_bytes(n: int) -> str:
     if n < 1024:       return f"{n}B"
@@ -183,7 +196,7 @@ def _fmt_bytes(n: int) -> str:
 # Sidebar
 
 def _render_sidebar():
-    pipeline = _get_pipeline()
+    pipeline = _shared_pipeline()
 
     with st.sidebar:
         st.markdown("""
@@ -203,7 +216,14 @@ def _render_sidebar():
         st.markdown('<div class="crt-label">SYSTEM STATUS</div>', unsafe_allow_html=True)
         status = pipeline.get_llm_status()
 
-        if status["running"]:
+        if status["backend"] == "llamacpp":
+            # Packaged app: one bundled model file, no daemon and nothing to choose.
+            if status["model_ready"]:
+                st.markdown('<span class="crt-pill crt-pill-ok">[OK] BUILT-IN MODEL</span>', unsafe_allow_html=True)
+            else:
+                st.markdown('<span class="crt-pill crt-pill-err">[ERR] MODEL FILE MISSING</span>', unsafe_allow_html=True)
+            st.caption(f">> {status['model']}")
+        elif status["running"]:
             st.markdown('<span class="crt-pill crt-pill-ok">[OK] OLLAMA ONLINE</span>', unsafe_allow_html=True)
             if status["model_ready"]:
                 st.markdown(f'<span class="crt-pill crt-pill-ok">[OK] MODEL LOADED</span>', unsafe_allow_html=True)
@@ -214,34 +234,41 @@ def _render_sidebar():
             st.markdown('<span class="crt-pill crt-pill-err">[ERR] OLLAMA OFFLINE</span>', unsafe_allow_html=True)
             st.caption(">> ollama serve")
 
-        # EMBEDDING_MODEL was changed, but the index on disk was built with a
-        # different encoder. We are still querying with the OLD one — say so,
-        # rather than letting config look like it took effect.
-        if getattr(pipeline.vector_store, "model_mismatch", False):
+        if pipeline.needs_reindex:
             st.markdown(
-                '<span class="crt-pill crt-pill-warn">[!!] EMBED MODEL MISMATCH</span>',
+                '<span class="crt-pill crt-pill-warn">[!!] INDEX OUTDATED</span>',
                 unsafe_allow_html=True,
             )
-            st.caption(
-                f">> index built with '{pipeline.vector_store.model_name}', "
-                f"config wants '{config.EMBEDDING_MODEL}' — click >> REINDEX"
-            )
+            st.caption(">> built by an older version or with other settings — click >> REINDEX")
 
         st.write("")
 
-        st.markdown('<div class="crt-label">SELECT MODEL</div>', unsafe_allow_html=True)
-        available = status.get("models", [])
-        defaults = [config.OLLAMA_MODEL, "qwen2.5:3b", "qwen2.5:14b", "llama3.2:3b", "mistral:7b"]
-        options = list(dict.fromkeys(available + defaults))
-        cur = st.session_state["llm_model"]
-        if cur not in options:
-            options.insert(0, cur)
+        if status["backend"] == "ollama":
+            st.markdown('<div class="crt-label">SELECT MODEL</div>', unsafe_allow_html=True)
+            available = status.get("models", [])
+            defaults = [config.OLLAMA_MODEL, "qwen2.5:3b", "qwen2.5:14b", "llama3.2:3b", "mistral:7b"]
+            options = list(dict.fromkeys(available + defaults))
+            cur = pipeline.llm.model        # shared by all tabs: one model in memory
+            if cur not in options:
+                options.insert(0, cur)
 
-        sel = st.selectbox("model", options=options, index=options.index(cur), label_visibility="collapsed")
-        if sel != cur:
-            st.session_state["llm_model"] = sel
-            pipeline.llm.model = sel
-            st.toast(f"MODEL >> {sel}", icon="🖥")
+            sel = st.selectbox("model", options=options, index=options.index(cur), label_visibility="collapsed")
+            if sel != cur:
+                pipeline.llm.model = sel
+                st.toast(f"MODEL >> {sel}")
+
+        indexed = pipeline.get_indexed_files()
+        if len(indexed) > 1:
+            st.markdown('<div class="crt-label">SEARCH IN</div>', unsafe_allow_html=True)
+            options = [None] + indexed
+            current = st.session_state["source_file"]
+            st.session_state["source_file"] = st.selectbox(
+                "search in", options=options, label_visibility="collapsed",
+                index=options.index(current) if current in options else 0,
+                format_func=lambda name: name or "ALL DOCUMENTS",
+            )
+        else:
+            st.session_state["source_file"] = None
 
         st.markdown('<div class="crt-label">RETRIEVAL DEPTH</div>', unsafe_allow_html=True)
         top_k = st.slider(
@@ -249,13 +276,12 @@ def _render_sidebar():
             label_visibility="collapsed",
         )
         st.session_state["top_k"] = top_k
-        pipeline.top_k = top_k
 
         # When the documents can't answer, fall back to the model's general
         # knowledge (clearly labelled). Off = strict document-only mode.
-        config.GENERAL_FALLBACK = st.toggle(
+        st.session_state["general_fallback"] = st.toggle(
             "GENERAL-KNOWLEDGE FALLBACK",
-            value=config.GENERAL_FALLBACK,
+            value=st.session_state["general_fallback"],
             help="If the documents don't cover a question, answer from the model's "
                  "general knowledge instead of refusing — labelled as not-from-your-documents.",
         )
@@ -269,8 +295,8 @@ def _render_sidebar():
         )
         if uploaded:
             if st.button(">> INDEX FILES", use_container_width=True):
-                _handle_uploads(uploaded, pipeline)
-                st.rerun()
+                if not _handle_uploads(uploaded, pipeline):
+                    st.rerun()          # a rerun would wipe the errors off screen
 
         file_list = pipeline.get_uploaded_files()
         if file_list:
@@ -294,9 +320,12 @@ def _render_sidebar():
         # the labels against the sidebar edge.
         if st.button(">> REINDEX", use_container_width=True):
             with st.spinner("REINDEXING..."):
-                added, _ = pipeline.reindex_all()
-            st.toast(f"INDEXED {added} CHUNKS")
-            st.rerun()
+                added, errors = pipeline.reindex_all()
+            for err in errors:
+                st.error(err)
+            if not errors:              # a rerun would wipe the errors off screen
+                st.toast(f"INDEXED {added} CHUNKS")
+                st.rerun()
         if st.button(">> CLEAR LOG", use_container_width=True):
             st.session_state["chat_history"] = []
             st.rerun()
@@ -313,12 +342,16 @@ def _render_sidebar():
 
 # Upload handler
 
-def _handle_uploads(uploaded_files, pipeline: RAGPipeline):
+def _handle_uploads(uploaded_files, pipeline: RAGPipeline) -> list:
+    """Save and index the uploads. Returns the errors, already shown to the user."""
+    existing = {f["name"] for f in pipeline.get_uploaded_files()}
     saved = []
     prog = st.progress(0, text="SAVING FILES...")
     for i, f in enumerate(uploaded_files):
         path = pipeline.save_uploaded_file(f, f.name)
         saved.append(path)
+        if os.path.basename(path) in existing:
+            st.toast(f"REPLACED EXISTING FILE: {os.path.basename(path)}")
         prog.progress((i+1)/len(uploaded_files), text=f"SAVED: {f.name}")
 
     prog.progress(0, text="GENERATING EMBEDDINGS...")
@@ -333,12 +366,14 @@ def _handle_uploads(uploaded_files, pipeline: RAGPipeline):
         st.toast(f"OK: {added} CHUNKS FROM {len(saved)} FILE(S)")
     for err in errors:
         st.error(err)
+    return errors
 
 # Chat rendering
 
 # Sample queries shown in the empty state: (compact button label, full query sent).
+# None: summarise the whole document instead of searching it.
 _SAMPLE_QUERIES = [
-    ("▸ SUMMARISE",       "Summarise the key points of this document."),
+    ("▸ SUMMARISE",       None),
     ("▸ KEY FINDINGS",    "What are the main conclusions or findings?"),
     ("▸ NUMBERS & DATES", "List any important numbers or dates mentioned."),
     ("▸ MAIN PROBLEM",    "What problem does this document address?"),
@@ -385,16 +420,21 @@ def _render_empty_state(pipeline: RAGPipeline):
         for i, (label, query) in enumerate(_SAMPLE_QUERIES):
             with grid[i % 2]:
                 if st.button(label, key=f"ex_{i}", use_container_width=True):
-                    _submit_question(query)
-                    st.rerun()
+                    if query:
+                        _submit_question(query)
+                        st.rerun()
+                    elif _submit_summary(pipeline):
+                        st.rerun()
 
 
 def _render_chat(pipeline: RAGPipeline):
+    """Draw the conversation. Returns the slot of the pending answer, if there is one."""
     history = st.session_state["chat_history"]
+    slot = None
 
     if not history:
         _render_empty_state(pipeline)
-        return
+        return None
 
     for i, msg in enumerate(history):
         if msg["role"] == "user":
@@ -405,7 +445,8 @@ def _render_chat(pipeline: RAGPipeline):
 
         # In-flight: animated indicator in the answer slot.
         if status == "pending":
-            st.markdown(_querying_indicator_html(), unsafe_allow_html=True)
+            slot = slot or st.empty()       # _process_pending answers the first one
+            slot.markdown(_querying_indicator_html(), unsafe_allow_html=True)
             continue
 
         # Failed: inline error + retry (flips the message back to pending).
@@ -453,7 +494,9 @@ def _render_chat(pipeline: RAGPipeline):
         if sources:
             with st.expander(f"[SRC] {len(sources)} REFERENCE CHUNK(S)", expanded=False):
                 for j, src in enumerate(sources, 1):
-                    st.markdown(_source_block_html(j, src), unsafe_allow_html=True)
+                    st.markdown(_source_block_html(j, src, j in msg.get("cited", [])), unsafe_allow_html=True)
+
+    return slot
 
 # Query handling — submit (render first) then process (generate)
 
@@ -466,10 +509,23 @@ def _submit_question(question: str):
     st.session_state["chat_history"].append({"role": "user", "content": question})
     st.session_state["chat_history"].append({
         "role": "assistant", "status": "pending", "question": question, "content": "",
+        "source_file": st.session_state["source_file"],
     })
 
 
-def _process_pending(pipeline: RAGPipeline):
+def _submit_summary(pipeline: RAGPipeline) -> bool:
+    """Queue a summary of the selected (or only) document. False if none is selected."""
+    files = pipeline.get_indexed_files()
+    name = st.session_state["source_file"] or (files[0] if len(files) == 1 else None)
+    if name is None:
+        st.warning("Pick one document under SEARCH IN first.")
+        return False
+    _submit_question(f"Summarise {name}")
+    st.session_state["chat_history"][-1].update(source_file=name, summary=True)
+    return True
+
+
+def _process_pending(pipeline: RAGPipeline, slot):
     """
     Generate the answer for the first PENDING assistant message, flip it to 'done'
     (or 'error'), then rerun so the indicator is swapped for the result. Runs at the
@@ -486,6 +542,10 @@ def _process_pending(pipeline: RAGPipeline):
 
     msg = history[idx]
     llm = pipeline.get_llm_status()
+    if llm["backend"] == "llamacpp" and not llm["model_ready"]:
+        msg.update(status="error",
+                   error=f"The built-in model file '{llm['model']}' is missing. Reinstall the app.")
+        st.rerun()
     if not llm["running"]:
         msg.update(status="error", error="Ollama is not running. Start it with:  ollama serve")
         st.rerun()
@@ -494,19 +554,55 @@ def _process_pending(pipeline: RAGPipeline):
                    error=f"Model '{llm['model']}' is not loaded. Run:  ollama pull {llm['model']}")
         st.rerun()
 
+    # history[idx] is the pending answer and history[idx - 1] is the question being
+    # asked. Stop before both, or the question is sent as its own history.
+    # When one document is picked, leave out turns about others: the model would answer
+    # from them and the app would credit the picked document.
+    scope = msg.get("source_file")
     history_for_llm = [
         {"role": m["role"], "content": m["content"]}
-        for m in history[:idx] if m.get("content")
+        for question, answer in zip(history[:idx - 1:2], history[1:idx - 1:2])
+        if scope is None or answer.get("source_file") == scope
+        for m in (question, answer) if m.get("content")
     ]
+    # Drawing raises when the user clicks something meanwhile. An answer is finished and
+    # saved before the click is handled; a summary can take minutes, so a click stops it.
+    clicked = []
+
+    def draw(markup: str):
+        if clicked:
+            return
+        try:
+            slot.markdown(markup, unsafe_allow_html=True)
+        except Exception:
+            raise
+        except BaseException as control:        # Streamlit's rerun and stop signals
+            clicked.append(control)
+            if msg.get("summary"):
+                raise
+
     try:
-        result = pipeline.query(
-            question=msg["question"], chat_history=history_for_llm, stream=False,
-        )
-        build = pipeline.last_prompt_build()
+        if msg.get("summary"):
+            result = pipeline.summarize(
+                msg["source_file"],
+                on_token=lambda text: draw(_streaming_html(text)),
+                on_progress=lambda i, n: draw(_querying_indicator_html(
+                    f"READING PART {i + 1} OF {n} (CLICK ANYTHING TO STOP)")),
+            )
+        else:
+            result = pipeline.query(
+                question=msg["question"], chat_history=history_for_llm,
+                top_k=st.session_state["top_k"],
+                general_fallback=st.session_state["general_fallback"],
+                source_file=msg.get("source_file"),
+                on_token=lambda text: draw(_streaming_html(text)),
+            )
+        build = result.prompt_build
         msg.update(
             status="done",
             content=result.answer,
             sources=result.sources,
+            cited=result.cited,
             no_retrieval=result.no_retrieval,
             general_fallback=result.general_fallback,
             budget_dropped=len(build.dropped_chunks) if build else 0,
@@ -514,13 +610,18 @@ def _process_pending(pipeline: RAGPipeline):
         )
     except Exception as e:  # transport/timeout/backend failure → inline error + retry
         msg.update(status="error", error=str(e) or "Generation failed. Please retry.")
+    except BaseException:
+        msg.update(status="error", error="Stopped.")
+        raise
+    if clicked:
+        raise clicked[0]
     st.rerun()
 
 # Main render
 
 def render_app():
     _init_state()
-    pipeline = _get_pipeline()
+    pipeline = _shared_pipeline()
 
     _render_sidebar()
 
@@ -528,7 +629,7 @@ def render_app():
     <div class="crt-header">
       <div class="crt-title">INTELLIGENCE TERMINAL</div>
       <div class="crt-subtitle">
-        LOCAL RAG SYSTEM &nbsp;|&nbsp; QWEN 2.5 &nbsp;|&nbsp; FAISS VECTOR SEARCH
+        LOCAL RAG SYSTEM &nbsp;|&nbsp; HYBRID SEARCH
         &nbsp;<span class="cursor">_</span>
       </div>
     </div>
@@ -536,7 +637,7 @@ def render_app():
 
     # Messages (or the centered empty state) fill the space between the header and
     # the input, which st.chat_input pins to the bottom of the screen.
-    _render_chat(pipeline)
+    slot = _render_chat(pipeline)
 
     prompt = st.chat_input("C:\\QUERY>  type a question and press ENTER")
     if prompt and prompt.strip():
@@ -545,6 +646,6 @@ def render_app():
         _submit_question(prompt.strip())
         st.rerun()
 
-    # After rendering, generate any pending answer (blocks while the already-rendered
-    # indicator animates), then reruns to swap in the result / error.
-    _process_pending(pipeline)
+    # After rendering, generate any pending answer into its slot, then rerun to show the
+    # finished version (or the error).
+    _process_pending(pipeline, slot)

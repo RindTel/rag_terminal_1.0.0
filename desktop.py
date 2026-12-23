@@ -120,10 +120,31 @@ def _selftest() -> int:
     return 0 if ok else 1
 
 
+def _run_benchmark(repo: str) -> None:
+    """
+    Run eval/run_eval.py from a checkout against THIS build's code and models.
+    The Phase 1 bug (half of each chunk ignored) existed only in the packaged app, where
+    neither the tests nor a benchmark of the source could see it.
+
+    Run with:  QWENRAG_BENCHMARK=/path/to/checkout ./QwenRAG      (exit 0 = pass)
+    """
+    import runpy
+    import config
+    import src.rag_pipeline         # load the bundled copies before the script adds the checkout's
+
+    print(f"[benchmark] code: {src.rag_pipeline.__file__}  frozen: {config.IS_FROZEN}", flush=True)
+    script = os.path.join(repo, "eval", "run_eval.py")
+    sys.argv = [script, "--gate"]
+    runpy.run_path(script, run_name="__main__")
+
+
 def main() -> None:
     # Headless self-test role (CI / clean-machine smoke test): no server, no window.
     if os.environ.get("QWENRAG_SELFTEST") == "1":
         sys.exit(_selftest())
+    if os.environ.get("QWENRAG_BENCHMARK"):
+        _run_benchmark(os.environ["QWENRAG_BENCHMARK"])
+        return
 
     # Child role: just be the server.
     if os.environ.get("QWENRAG_STREAMLIT_WORKER") == "1":

@@ -1,307 +1,1456 @@
 {
-  "_meta": {
-    "description": "Golden evaluation set for the qwen-rag pipeline. Every expected fact below is verbatim-grounded in eval/corpus/. Do not add a question whose answer is not literally in the corpus.",
-    "corpus_dir": "eval/corpus",
-    "categories": {
-      "easy_factual": "Single fact, stated plainly in one place.",
-      "precise_lookup": "Exact tokens: error codes, numbers, acronyms, proper nouns, file paths. These are where dense-only retrieval is weakest.",
-      "multi_hop": "Answer requires combining facts from two or more separate sections.",
-      "follow_up": "Conversational. The question is meaningless without chat_history — tests whether retrieval uses conversation context.",
-      "distractor": "Answer lives in the OTHER document. Tests that retrieval routes to the right source.",
-      "unanswerable": "Answer is NOT in the corpus. The system must abstain. Tests hallucination resistance."
-    },
-    "fields": {
-      "key_facts": "Literal strings that a correct answer / correct retrieved context must contain. Matched case-insensitively.",
-      "expected_source_docs": "Which document(s) the evidence must come from. Empty for unanswerable.",
-      "chat_history": "Prior turns, for follow_up questions only."
-    }
+ "about": "Benchmark for eval/run_eval.py. \"evidence\" is a list of passages that must ALL be retrieved; each is a list of interchangeable verbatim quotes. Quotes are compared on letters and digits only. \"facts\" must appear in a correct answer.",
+ "questions": [
+  {
+   "id": "AI-01",
+   "type": "single",
+   "q": "Why is it hard to put a number on AI harms that nobody has pinned down properly?",
+   "evidence": [
+    [
+     "not well-defined or adequately understood are difficult to measure"
+    ]
+   ]
   },
-
-  "questions": [
+  {
+   "id": "AI-02",
+   "type": "single",
+   "q": "My sector has no official guidance on how much AI risk is acceptable. What should we do?",
+   "evidence": [
+    [
+     "Where established guidelines do not exist, organizations should define reasonable risk tolerance"
+    ]
+   ]
+  },
+  {
+   "id": "AI-03",
+   "type": "single",
+   "q": "Who should choose the cut-off values used to judge whether an AI is trustworthy?",
+   "evidence": [
+    [
+     "Human judgment should be employed when deciding on the specific metrics"
+    ]
+   ]
+  },
+  {
+   "id": "AI-04",
+   "type": "single",
+   "q": "Does AI transparency still apply to people who do not realise they are dealing with an AI?",
+   "evidence": [
+    [
+     "regardless of whether they are even aware that they are doing so"
+    ]
+   ]
+  },
+  {
+   "id": "AI-05",
+   "type": "single",
+   "q": "What is the benefit of recording where training data came from?",
+   "evidence": [
+    [
+     "Maintaining the provenance of training data and supporting attribution"
+    ]
+   ]
+  },
+  {
+   "id": "AI-06",
+   "type": "single",
+   "q": "Which MAP subcategory covers infringing someone else's intellectual property?",
+   "evidence": [
+    [
+     "MAP 4.1: Approaches for mapping AI technology and legal risks"
+    ]
+   ],
+   "facts": [
+    "MAP 4.1"
+   ]
+  },
+  {
+   "id": "AI-07",
+   "type": "single",
+   "q": "What do I learn by putting the present and desired AI risk profiles side by side?",
+   "evidence": [
+    [
+     "Comparing Current and Target Profiles likely reveals gaps"
+    ]
+   ],
+   "facts": [
+    "gap"
+   ]
+  },
+  {
+   "id": "AI-08",
+   "type": "single",
+   "q": "In which lifecycle phase do people select, calibrate and train models?",
+   "evidence": [
+    [
+     "AI Development tasks are performed during the AI Model phase"
+    ]
+   ]
+  },
+  {
+   "id": "AI-09",
+   "type": "single",
+   "q": "Are outside vendors of AI components considered part of the deploying organisation's own team?",
+   "evidence": [
+    [
+     "they are external to the design, development, or deployment team"
+    ]
+   ]
+  },
+  {
+   "id": "CF-01",
+   "type": "single",
+   "q": "Why is GOVERN drawn in the middle of the cybersecurity framework wheel?",
+   "evidence": [
+    [
+     "GOVERN is in the center of the wheel because"
+    ]
+   ]
+  },
+  {
+   "id": "CF-02",
+   "type": "single",
+   "q": "What is a Community Profile?",
+   "evidence": [
+    [
+     "A Community Profile is a baseline of CSF outcomes"
+    ]
+   ]
+  },
+  {
+   "id": "CF-03",
+   "type": "single",
+   "q": "Which publication explains how to carry out a risk assessment?",
+   "evidence": [
+    [
+     "SP 800-30, Guide for Conducting Risk Assessments"
+    ]
+   ],
+   "facts": [
+    "800-30"
+   ]
+  },
+  {
+   "id": "CF-04",
+   "type": "single",
+   "q": "What does GV.OC-03 require?",
+   "evidence": [
+    [
+     "GV.OC-03: Legal, regulatory, and contractual requirements"
+    ]
+   ],
+   "facts": [
+    "legal"
+   ]
+  },
+  {
+   "id": "CF-05",
+   "type": "single",
+   "q": "Which framework outcome says vendors must be part of planning for security incidents?",
+   "evidence": [
+    [
+     "GV.SC-08: Relevant suppliers and other third parties"
+    ]
+   ],
+   "facts": [
+    "GV.SC-08"
+   ]
+  },
+  {
+   "id": "CF-06",
+   "type": "single",
+   "q": "What is the identifier of the outcome about keeping tested copies of data?",
+   "evidence": [
+    [
+     "PR.DS-11: Backups of data"
+    ]
+   ],
+   "facts": [
+    "PR.DS-11"
+   ]
+  },
+  {
+   "id": "CF-07",
+   "type": "single",
+   "q": "Which subcategory is about stopping people from running unapproved programs?",
+   "evidence": [
+    [
+     "PR.PS-05: Installation and execution of unauthorized software"
+    ]
+   ],
+   "facts": [
+    "PR.PS-05"
+   ]
+  },
+  {
+   "id": "CF-08",
+   "type": "single",
+   "q": "At the most mature tier, how do company leaders look at cyber risk relative to money risks?",
+   "evidence": [
+    [
+     "Executives monitor cybersecurity risks in the same context as"
+    ]
+   ]
+  },
+  {
+   "id": "CF-09",
+   "type": "single",
+   "q": "How many functions does the cybersecurity framework have, and what are they?",
+   "evidence": [
+    [
+     "There are six CSF Functions",
+     "Govern, Identify, Protect, Detect, Respond, and Recover"
+    ]
+   ],
+   "facts": [
+    "govern",
+    "recover"
+   ]
+  },
+  {
+   "id": "ZT-01",
+   "type": "single",
+   "q": "What two things is a zero trust architecture designed to stop?",
+   "evidence": [
+    [
+     "designed to prevent data breaches and limit internal lateral movement"
+    ]
+   ],
+   "facts": [
+    "lateral"
+   ]
+  },
+  {
+   "id": "ZT-02",
+   "type": "single",
+   "q": "What might make a zero trust system ask someone to sign in again partway through?",
+   "evidence": [
+    [
+     "new resource requested, resource modification, anomalous subject activity"
+    ]
+   ]
+  },
+  {
+   "id": "ZT-03",
+   "type": "single",
+   "q": "Which component opens and closes the connection between a user and what they want to reach?",
+   "evidence": [
+    [
+     "responsible for establishing and/or shutting down the communication path"
+    ]
+   ],
+   "facts": [
+    "policy administrator"
+   ]
+  },
+  {
+   "id": "ZT-04",
+   "type": "single",
+   "q": "What usually goes wrong when the policy engine does not know enough about company assets?",
+   "evidence": [
+    [
+     "the PE denies requests due to insufficient information"
+    ]
+   ]
+  },
+  {
+   "id": "ZT-05",
+   "type": "single",
+   "q": "What has to be inventoried before a company moves to zero trust?",
+   "evidence": [
+    [
+     "there should be a survey of assets, subjects, data flows, and workflows"
+    ]
+   ]
+  },
+  {
+   "id": "ZT-06",
+   "type": "single",
+   "q": "How should administrator accounts be watched under zero trust?",
+   "evidence": [
+    [
+     "using logs and audit actions to identify access behavior patterns"
+    ]
+   ]
+  },
+  {
+   "id": "ZT-07",
+   "type": "single",
+   "q": "What is security fatigue?",
+   "evidence": [
+    [
+     "end users are confronted with so many security policies and challenges"
+    ]
+   ]
+  },
+  {
+   "id": "ZT-08",
+   "type": "single",
+   "q": "What are undocumented systems running inside an organisation called?",
+   "evidence": [
+    [
+     "unknown “shadow IT” deployments"
+    ]
+   ],
+   "facts": [
+    "shadow IT"
+   ]
+  },
+  {
+   "id": "ZT-09",
+   "type": "single",
+   "q": "What has to change in the federal NCPS intrusion prevention programme as agencies adopt zero trust?",
+   "evidence": [
+    [
+     "NCPS intrusion prevention functions would also require evolution"
+    ]
+   ]
+  },
+  {
+   "id": "IR-01",
+   "type": "single",
+   "q": "What is the attack category for brute-forcing a service until it degrades?",
+   "evidence": [
+    [
+     "employs brute force methods to compromise, degrade, or destroy"
+    ]
+   ],
+   "facts": [
+    "attrition"
+   ]
+  },
+  {
+   "id": "IR-02",
+   "type": "single",
+   "q": "Which attack vector does an infected USB stick fall under?",
+   "evidence": [
+    [
+     "An attack executed from removable media"
+    ]
+   ],
+   "facts": [
+    "removable"
+   ]
+  },
+  {
+   "id": "IR-03",
+   "type": "single",
+   "q": "How does an adverse event differ from an ordinary event?",
+   "evidence": [
+    [
+     "Adverse events are events with a negative consequence"
+    ]
+   ],
+   "facts": [
+    "negative"
+   ]
+  },
+  {
+   "id": "IR-04",
+   "type": "single",
+   "q": "What emergency service is a part-time incident team compared to?",
+   "evidence": [
+    [
+     "can be thought of as a volunteer fire department"
+    ]
+   ],
+   "facts": [
+    "volunteer fire"
+   ]
+  },
+  {
+   "id": "IR-05",
+   "type": "single",
+   "q": "Who is allowed to contact the police about a security incident?",
+   "evidence": [
+    [
+     "Communications with law enforcement agencies should be initiated by"
+    ]
+   ]
+  },
+  {
+   "id": "IR-06",
+   "type": "single",
+   "q": "An employee finds out their computer was hacked. What should they do straight away?",
+   "evidence": [
+    [
+     "The person should immediately stop using the system and contact"
+    ]
+   ],
+   "facts": [
+    "stop using"
+   ]
+  },
+  {
+   "id": "IR-07",
+   "type": "single",
+   "q": "Why hold on to evidence that looks unimportant today?",
+   "evidence": [
+    [
+     "evidence that seems insignificant now may become more important"
+    ]
+   ]
+  },
+  {
+   "id": "IR-08",
+   "type": "single",
+   "q": "In the retention policy example, how many days are email messages kept?",
+   "evidence": [
+    [
+     "retained for only 180 days"
+    ]
+   ],
+   "facts": [
+    "180"
+   ]
+  },
+  {
+   "id": "IR-09",
+   "type": "single",
+   "q": "What are the ways to measure how long an incident took?",
+   "evidence": [
+    [
+     "Total amount of labor spent working on the incident"
+    ]
+   ]
+  },
+  {
+   "id": "IR-10",
+   "type": "single",
+   "q": "Why might a company avoid telling others how it was breached?",
+   "evidence": [
+    [
+     "would not want to reveal the details of an exploited vulnerability"
+    ]
+   ]
+  },
+  {
+   "id": "AU-01",
+   "type": "single",
+   "q": "What physical kind of authenticator does the highest assurance level need?",
+   "evidence": [
+    [
+     "AAL3 authentication requires a hardware-based authenticator",
+     "AAL3 authentication SHALL use a hardware-based"
+    ]
+   ],
+   "facts": [
+    "hardware"
+   ]
+  },
+  {
+   "id": "AU-02",
+   "type": "single",
+   "q": "How long does a confirmation code stay valid if it is sent by post?",
+   "evidence": [
+    [
+     "SHALL be valid for a maximum of 7 days"
+    ]
+   ],
+   "facts": [
+    "7 days"
+   ]
+  },
+  {
+   "id": "AU-03",
+   "type": "single",
+   "q": "How long must a confirmation code for resetting a memorized secret be?",
+   "evidence": [
+    [
+     "consist of at least 6 random alphanumeric characters"
+    ]
+   ],
+   "facts": [
+    "6"
+   ]
+  },
+  {
+   "id": "AU-04",
+   "type": "single",
+   "q": "What has to be written down when a new authenticator is tied to an account?",
+   "evidence": [
+    [
+     "SHALL contain the date and time the authenticator was bound"
+    ]
+   ],
+   "facts": [
+    "date"
+   ]
+  },
+  {
+   "id": "AU-05",
+   "type": "single",
+   "q": "Can contact lenses interfere with biometric sign-in?",
+   "evidence": [
+    [
+     "Wearing colored contacts may affect the iris recognition"
+    ]
+   ],
+   "facts": [
+    "iris"
+   ]
+  },
+  {
+   "id": "AU-06",
+   "type": "single",
+   "q": "How can someone repeatedly guessing a password online be slowed down?",
+   "evidence": [
+    [
+     "limiting the rate of login attempts permitted",
+     "limits the number of failed authentication attempts"
+    ]
+   ],
+   "facts": [
+    "rate"
+   ]
+  },
+  {
+   "id": "AU-07",
+   "type": "single",
+   "q": "Does the digital authentication guideline cover getting into buildings?",
+   "evidence": [
+    [
+     "does not address the authentication of a person for physical access"
+    ]
+   ]
+  },
+  {
+   "id": "AU-08",
+   "type": "single",
+   "q": "A provider wants to keep records although no rule requires it. What must it do first?",
+   "evidence": [
+    [
+     "retain records in the absence of any mandatory requirements"
+    ]
+   ],
+   "facts": [
+    "risk"
+   ]
+  },
+  {
+   "id": "AU-09",
+   "type": "single",
+   "q": "Should a site offer only one way to log in?",
+   "evidence": [
+    [
+     "A single authenticator type usually does not suffice"
+    ]
+   ]
+  },
+  {
+   "id": "AU-10",
+   "type": "single",
+   "q": "What is the shortest password a person may choose?",
+   "evidence": [
+    [
+     "at least 8 characters in length"
+    ]
+   ],
+   "facts": [
+    "8 characters|eight characters"
+   ]
+  },
+  {
+   "id": "MS-01",
+   "type": "single",
+   "q": "How do I get rid of leftover images inside an office printer?",
+   "evidence": [
+    [
+     "print a blank page, then an all-black page, then another blank page"
+    ]
+   ],
+   "facts": [
+    "blank page"
+   ]
+  },
+  {
+   "id": "MS-02",
+   "type": "single",
+   "q": "How many overwrite passes does a magnetic tape need?",
+   "evidence": [
+    [
+     "All portions of the magnetic tape should be overwritten one time"
+    ]
+   ],
+   "facts": [
+    "one"
+   ]
+  },
+  {
+   "id": "MS-03",
+   "type": "single",
+   "q": "Do I need to take a tape off its reel before burning it?",
+   "evidence": [
+    [
+     "removing the tape from the reel or cassette prior to Destruction, are unnecessary"
+    ]
+   ]
+  },
+  {
+   "id": "MS-04",
+   "type": "single",
+   "q": "If I wipe a BlackBerry over the air, which sanitization level have I achieved?",
+   "evidence": [
+    [
+     "performed via a remote wipe should be treated as a Clear operation"
+    ]
+   ],
+   "facts": [
+    "clear"
+   ]
+  },
+  {
+   "id": "MS-05",
+   "type": "single",
+   "q": "What is it called when only some of the storage is sanitized?",
+   "evidence": [
+    [
+     "Partial sanitization, sometimes referred to as selective sanitization"
+    ]
+   ],
+   "facts": [
+    "partial"
+   ]
+  },
+  {
+   "id": "MS-06",
+   "type": "single",
+   "q": "What if there is no way to confirm that a cryptographic erase worked?",
+   "evidence": [
+    [
+     "organizations should use alternative sanitization methods that can be verified"
+    ]
+   ]
+  },
+  {
+   "id": "MS-07",
+   "type": "single",
+   "q": "Which executive makes sure local wiping rules follow the media sanitization guide?",
+   "evidence": [
+    [
+     "responsible for ensuring that organizational or local sanitization requirements"
+    ]
+   ],
+   "facts": [
+    "CIO"
+   ]
+  },
+  {
+   "id": "MS-08",
+   "type": "single",
+   "q": "What should I look into before paying a company to dispose of drives?",
+   "evidence": [
+    [
+     "reviewing an independent audit of the disposal company"
+    ]
+   ]
+  },
+  {
+   "id": "TX-01",
+   "type": "single",
+   "q": "I own rental property. Does the half limit on meals apply to me?",
+   "evidence": [
+    [
+     "including rental or royalty income. It also applies to the cost of meals"
+    ]
+   ],
+   "facts": [
+    "50%"
+   ]
+  },
+  {
+   "id": "TX-02",
+   "type": "single",
+   "q": "Can I deduct driving from my house to my usual office?",
+   "evidence": [
+    [
+     "from home to one or more regular places of business are generally nondeductible"
+    ]
+   ],
+   "facts": [
+    "commuting"
+   ]
+  },
+  {
+   "id": "TX-03",
+   "type": "single",
+   "q": "My assignment is expected to run longer than twelve months. Is it a temporary work location?",
+   "evidence": [
+    [
+     "if there is no realistic expectation that the employment will last for 1 year or less, the employment isn’t temporary"
+    ]
+   ]
+  },
+  {
+   "id": "TX-04",
+   "type": "single",
+   "q": "How do I work out what share of my car use counts as work?",
+   "evidence": [
+    [
+     "dividing the number of miles you drive your car for business purposes"
+    ]
+   ],
+   "facts": [
+    "miles"
+   ]
+  },
+  {
+   "id": "TX-05",
+   "type": "single",
+   "q": "My receipts burned in a fire. Can I still claim?",
+   "evidence": [
+    [
+     "produce a receipt because of reasons beyond your control, you can prove a deduction"
+    ]
+   ]
+  },
+  {
+   "id": "TX-06",
+   "type": "single",
+   "q": "If the owner of a business car dies, does it stop counting as mostly business use?",
+   "evidence": [
+    [
+     "by reason of a transfer at death"
+    ]
+   ]
+  },
+  {
+   "id": "TX-07",
+   "type": "single",
+   "q": "What was the per-mile business rate for 2024?",
+   "evidence": [
+    [
+     "67 cents ($0.67) per mile"
+    ]
+   ],
+   "facts": [
+    "67"
+   ]
+  },
+  {
+   "id": "DP-01",
+   "type": "single",
+   "q": "How big is the 2024 standard deduction for a head of household?",
+   "evidence": [
+    [
+     "Head of household—$21,900",
+     "Head of household $21,900"
+    ]
+   ],
+   "facts": [
+    "21,900"
+   ]
+  },
+  {
+   "id": "DP-02",
+   "type": "single",
+   "q": "How much extra standard deduction does a married person get for being blind?",
+   "evidence": [
+    [
+     "multiply $1,950 ($1,550 if married)"
+    ]
+   ],
+   "facts": [
+    "1,550"
+   ]
+  },
+  {
+   "id": "DP-03",
+   "type": "single",
+   "q": "Up to what age can a child in college still be a qualifying child?",
+   "evidence": [
+    [
+     "under age 24 at the end of the year, a student"
+    ]
+   ],
+   "facts": [
+    "24"
+   ]
+  },
+  {
+   "id": "DP-04",
+   "type": "single",
+   "q": "My son spent months in juvenile detention. Does that count as living away from me?",
+   "evidence": [
+    [
+     "Detention in a juvenile facility"
+    ]
+   ]
+  },
+  {
+   "id": "DP-05",
+   "type": "single",
+   "q": "Our baby was born in December. Did she live with us long enough to be claimed?",
+   "evidence": [
+    [
+     "A child who was born or died during the year is treated as having lived with you"
+    ]
+   ]
+  },
+  {
+   "id": "DP-06",
+   "type": "single",
+   "q": "What tests decide whether someone is a qualifying relative?",
+   "evidence": [
+    [
+     "The four tests are: 1. Not a qualifying child test"
+    ]
+   ],
+   "facts": [
+    "gross income",
+    "support"
+   ]
+  },
+  {
+   "id": "DP-07",
+   "type": "single",
+   "q": "My cousin stayed with me for six months. Can I claim them?",
+   "evidence": [
+    [
+     "Your cousin must live with you all year"
+    ]
+   ]
+  },
+  {
+   "id": "DP-08",
+   "type": "single",
+   "q": "I bought a TV for my kid's bedroom. Does it count toward supporting them?",
+   "evidence": [
+    [
+     "You can include the cost of the television set in the support"
+    ]
+   ]
+  },
+  {
+   "id": "DP-09",
+   "type": "single",
+   "q": "Does a mower the whole family uses count as supporting my child?",
+   "evidence": [
+    [
+     "don't include the cost of the lawn mower in the support"
+    ]
+   ]
+  },
+  {
+   "id": "DP-10",
+   "type": "single",
+   "q": "Why would a married couple file two returns instead of one?",
+   "evidence": [
+    [
+     "if you want to be responsible only for your own tax"
+    ]
+   ]
+  },
+  {
+   "id": "DP-11",
+   "type": "single",
+   "q": "My girlfriend lives with me but is still married to another man. Can I claim her?",
+   "evidence": [
+    [
+     "your relationship violated the laws of the state where you live"
+    ]
+   ]
+  },
+  {
+   "id": "FF-01",
+   "type": "single",
+   "q": "Which HTTP status do I get if I am logged in but have the wrong role?",
+   "evidence": [
+    [
+     "403 Forbidden → Logged in but wrong role",
+     "Returns 403 if user lacks the role"
+    ]
+   ],
+   "facts": [
+    "403"
+   ]
+  },
+  {
+   "id": "FF-02",
+   "type": "single",
+   "q": "What comes back when someone signs up with an address that is already taken?",
+   "evidence": [
+    [
+     "409 Conflict → Duplicate (email already registered)"
+    ]
+   ],
+   "facts": [
+    "409"
+   ]
+  },
+  {
+   "id": "FF-03",
+   "type": "single",
+   "q": "Which Prisma code means the record was missing?",
+   "evidence": [
+    [
+     "P2025 not found → 404"
+    ]
+   ],
+   "facts": [
+    "P2025"
+   ]
+  },
+  {
+   "id": "FF-04",
+   "type": "single",
+   "q": "How many hashing rounds protect passwords in FundForge?",
+   "evidence": [
+    [
+     "We use 12 rounds (BCRYPT_SALT_ROUNDS"
+    ]
+   ],
+   "facts": [
+    "12"
+   ]
+  },
+  {
+   "id": "FF-05",
+   "type": "single",
+   "q": "How many calls can one IP make before FundForge blocks it?",
+   "evidence": [
+    [
+     "100 requests per 15 minutes per IP",
+     "100 req/15min per IP"
+    ]
+   ],
+   "facts": [
+    "100",
+    "15"
+   ]
+  },
+  {
+   "id": "FF-06",
+   "type": "single",
+   "q": "What does RBAC stand for?",
+   "evidence": [
+    [
+     "RBAC Role-Based Access Control"
+    ]
+   ],
+   "facts": [
+    "role-based access control"
+   ]
+  },
+  {
+   "id": "FF-07",
+   "type": "single",
+   "q": "What does ORM stand for?",
+   "evidence": [
+    [
+     "ORM Object-Relational Mapper"
+    ]
+   ],
+   "facts": [
+    "object-relational mapp"
+   ]
+  },
+  {
+   "id": "FF-08",
+   "type": "single",
+   "q": "What are DTOs implemented with?",
+   "evidence": [
+    [
+     "Data Transfer Object. Defines the shape of data crossing a boundary. Our DTOs are Zod"
+    ]
+   ],
+   "facts": [
+    "zod"
+   ]
+  },
+  {
+   "id": "FF-09",
+   "type": "single",
+   "q": "How many records can a list endpoint return at most?",
+   "evidence": [
+    [
+     "Max limit is 100 — prevents"
+    ]
+   ],
+   "facts": [
+    "100"
+   ]
+  },
+  {
+   "id": "FF-10",
+   "type": "single",
+   "q": "Where is the single shared database client created?",
+   "evidence": [
+    [
+     "backend/src/config/database.ts exports the Prisma client singleton",
+     "backend/src/config/database.ts exports a singleton Prisma client"
+    ]
+   ],
+   "facts": [
+    "database.ts"
+   ]
+  },
+  {
+   "id": "FF-11",
+   "type": "single",
+   "q": "After how long does an Axios call give up?",
+   "evidence": [
+    [
+     "timeout: 15 seconds default headers"
+    ]
+   ],
+   "facts": [
+    "15"
+   ]
+  },
+  {
+   "id": "FF-12",
+   "type": "single",
+   "q": "What is the charting library drawn with?",
+   "evidence": [
+    [
+     "good default styling, responsive, built with SVG"
+    ]
+   ],
+   "facts": [
+    "SVG"
+   ]
+  },
+  {
+   "id": "FF-13",
+   "type": "single",
+   "q": "What height did the plant that likes Beethoven reach?",
+   "evidence": [
+    [
+     "reached a height of 23 cm"
+    ]
+   ],
+   "facts": [
+    "23 cm"
+   ]
+  },
+  {
+   "id": "FF-14",
+   "type": "single",
+   "q": "What music stops the plant growing, and how quickly?",
+   "evidence": [
+    [
+     "causing it to stop growing within 48 hours"
+    ]
+   ],
+   "facts": [
+    "metal",
+    "48"
+   ]
+  },
+  {
+   "id": "MU-01",
+   "type": "multi",
+   "q": "Compare what a Target Profile means in the AI framework and in the cybersecurity framework.",
+   "evidence": [
+    [
+     "A Target Profile indicates the outcomes needed to achieve"
+    ],
+    [
+     "A Target Profile specifies the desired outcomes that an organization has selected"
+    ]
+   ]
+  },
+  {
+   "id": "MU-02",
+   "type": "multi",
+   "q": "What are the separate jobs of the policy engine and the policy administrator?",
+   "evidence": [
+    [
+     "The policy engine makes and logs the decision"
+    ],
+    [
+     "responsible for establishing and/or shutting down the communication path"
+    ]
+   ]
+  },
+  {
+   "id": "MU-03",
+   "type": "multi",
+   "q": "What checks come before signing a supplier, and before hiring a media disposal firm?",
+   "evidence": [
+    [
+     "due diligence are performed to reduce risks before entering into formal supplier"
+    ],
+    [
+     "reviewing an independent audit of the disposal company"
+    ]
+   ]
+  },
+  {
+   "id": "MU-04",
+   "type": "multi",
+   "q": "How do the proof requirements of AAL2 and AAL3 differ?",
+   "evidence": [
+    [
+     "control of two different authentication factors is required"
+    ],
+    [
+     "AAL3 authentication requires a hardware-based authenticator",
+     "AAL3 authentication SHALL use a hardware-based"
+    ]
+   ],
+   "facts": [
+    "two",
+    "hardware"
+   ]
+  },
+  {
+   "id": "MU-05",
+   "type": "multi",
+   "q": "A stolen refresh token gets used after the real one. What happens, and how long do refresh tokens normally last?",
+   "evidence": [
+    [
+     "sees a \"token reuse\" and REVOKES ALL",
+     "reuse = auto-revoke all tokens"
+    ],
+    [
+     "REFRESH TOKEN - Long-lived (7 days)",
+     "JWT_REFRESH_SECRET, expires 7 days"
+    ]
+   ],
+   "facts": [
+    "revoke|revocation",
+    "7 days"
+   ]
+  },
+  {
+   "id": "MU-06",
+   "type": "multi",
+   "q": "Why must donating run in one transaction, and which fields change?",
+   "evidence": [
+    [
+     "Update donor totalDonated 6. Update reward claimsCount"
+    ],
+    [
+     "ALL OR NOTHING"
+    ]
+   ],
+   "facts": [
+    "totalDonated",
+    "claimsCount"
+   ]
+  },
+  {
+   "id": "FU-01",
+   "type": "follow_up",
+   "q": "What is it built with?",
+   "evidence": [
+    [
+     "good default styling, responsive, built with SVG"
+    ]
+   ],
+   "facts": [
+    "SVG"
+   ],
+   "history": [
     {
-      "id": "EF-01",
-      "category": "easy_factual",
-      "query": "What is FundForge?",
-      "expected_answer": "A full-stack crowdfunding platform where creators launch campaigns, donors donate, and admins moderate.",
-      "key_facts": ["crowdfunding"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
+     "role": "user",
+     "content": "Which library renders the dashboard charts?"
     },
     {
-      "id": "EF-02",
-      "category": "easy_factual",
-      "query": "Which database does FundForge use?",
-      "expected_answer": "PostgreSQL, accessed exclusively through the Prisma ORM.",
-      "key_facts": ["PostgreSQL"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "EF-03",
-      "category": "easy_factual",
-      "query": "What are the three user roles in the system?",
-      "expected_answer": "ADMIN, CREATOR, and DONOR.",
-      "key_facts": ["ADMIN", "CREATOR", "DONOR"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "EF-04",
-      "category": "easy_factual",
-      "query": "How are passwords stored?",
-      "expected_answer": "Hashed with bcrypt, never stored in plaintext.",
-      "key_facts": ["bcrypt"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "EF-05",
-      "category": "easy_factual",
-      "query": "What build tool does the frontend use?",
-      "expected_answer": "Vite, which provides native ES modules and hot module replacement in development.",
-      "key_facts": ["Vite"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "EF-06",
-      "category": "easy_factual",
-      "query": "Which library is used to render charts on the dashboard?",
-      "expected_answer": "Recharts, an SVG-based chart library built for React.",
-      "key_facts": ["Recharts"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-
-    {
-      "id": "PL-01",
-      "category": "precise_lookup",
-      "query": "What HTTP status code is returned when a user is logged in but has the wrong role?",
-      "expected_answer": "403 Forbidden.",
-      "key_facts": ["403"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-02",
-      "category": "precise_lookup",
-      "query": "What status code is returned when someone registers with an email that already exists?",
-      "expected_answer": "409 Conflict.",
-      "key_facts": ["409"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-03",
-      "category": "precise_lookup",
-      "query": "Which Prisma error code maps to a 409 Conflict response?",
-      "expected_answer": "P2002, the unique constraint violation error.",
-      "key_facts": ["P2002"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-04",
-      "category": "precise_lookup",
-      "query": "Which Prisma error code maps to a 404 Not Found?",
-      "expected_answer": "P2025.",
-      "key_facts": ["P2025"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-05",
-      "category": "precise_lookup",
-      "query": "What status code does the API return when the rate limit is exceeded?",
-      "expected_answer": "429 Too Many Requests.",
-      "key_facts": ["429"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-06",
-      "category": "precise_lookup",
-      "query": "How many bcrypt salt rounds does the backend use?",
-      "expected_answer": "12 rounds, configured via BCRYPT_SALT_ROUNDS.",
-      "key_facts": ["12"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-07",
-      "category": "precise_lookup",
-      "query": "What is the exact rate limit applied to the API routes?",
-      "expected_answer": "100 requests per 15 minutes per IP address.",
-      "key_facts": ["100", "15 minutes"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-08",
-      "category": "precise_lookup",
-      "query": "How long is the access token valid, and how long is the refresh token valid?",
-      "expected_answer": "Access token: 15 minutes. Refresh token: 7 days.",
-      "key_facts": ["15 min", "7 days"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-09",
-      "category": "precise_lookup",
-      "query": "What does RBAC stand for?",
-      "expected_answer": "Role-Based Access Control.",
-      "key_facts": ["Role-Based Access Control"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-10",
-      "category": "precise_lookup",
-      "query": "What does DTO stand for and what is it used for here?",
-      "expected_answer": "Data Transfer Object — defines the shape of data crossing the API boundary; implemented as Zod schemas.",
-      "key_facts": ["Data Transfer Object", "Zod"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-11",
-      "category": "precise_lookup",
-      "query": "What does ORM stand for?",
-      "expected_answer": "Object-Relational Mapper.",
-      "key_facts": ["Object-Relational Mapper"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-12",
-      "category": "precise_lookup",
-      "query": "What base URL does the frontend Axios instance point at?",
-      "expected_answer": "http://localhost:4000/api/v1",
-      "key_facts": ["localhost:4000/api/v1"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-13",
-      "category": "precise_lookup",
-      "query": "What is the maximum page size allowed on paginated list endpoints?",
-      "expected_answer": "100 — it prevents 'give me all 10,000 records' attacks.",
-      "key_facts": ["100"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-14",
-      "category": "precise_lookup",
-      "query": "Which file exports the Prisma client singleton?",
-      "expected_answer": "backend/src/config/database.ts",
-      "key_facts": ["config/database.ts"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "PL-15",
-      "category": "precise_lookup",
-      "query": "What is the Axios request timeout?",
-      "expected_answer": "15 seconds.",
-      "key_facts": ["15 second"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-
-    {
-      "id": "MH-01",
-      "category": "multi_hop",
-      "query": "An access token expires mid-session. Walk me through exactly what happens so the user never sees a login screen.",
-      "expected_answer": "The API returns 401. The Axios response interceptor catches it, calls POST /auth/refresh with the refresh token. The backend verifies the refresh token's signature and checks the DB, then revokes the old refresh token and issues a new one (rotation). Axios saves the new tokens and retries the original request. The user notices nothing.",
-      "key_facts": ["401", "/auth/refresh", "rotation", "retries"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "MH-02",
-      "category": "multi_hop",
-      "query": "A user has the CREATOR role and tries to edit a campaign belonging to a different creator. What happens, and why isn't the role by itself enough?",
-      "expected_answer": "Having the CREATOR role is not sufficient — an ownership check in the service layer verifies creatorId matches the requesting userId. If the user is neither the owner nor an ADMIN, it throws ApiError.forbidden(), producing a 403.",
-      "key_facts": ["ownership", "403"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "MH-03",
-      "category": "multi_hop",
-      "query": "Why must creating a donation run inside a database transaction, and which records get written or updated?",
-      "expected_answer": "Because it touches multiple tables and a partial failure would corrupt data. In one transaction: create donation, create payment, update campaign raisedAmount, update campaign donationsCount, update donor totalDonated, update reward claimsCount. Either all succeed or none do.",
-      "key_facts": ["transaction", "raisedAmount", "donationsCount", "totalDonated", "claimsCount"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "MH-04",
-      "category": "multi_hop",
-      "query": "Someone steals a refresh token and tries to use it after the real user already used it. What does the system do?",
-      "expected_answer": "Refresh token rotation means each token is invalidated on use. Reuse of an already-used token is detected as token reuse, and the system revokes ALL of that user's tokens, forcing a full re-login.",
-      "key_facts": ["reuse", "revoke"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-
-    {
-      "id": "FU-01",
-      "category": "follow_up",
-      "query": "What should NOT be stored in it?",
-      "chat_history": [
-        {"role": "user", "content": "What is Zustand used for in this project?"},
-        {"role": "assistant", "content": "Zustand is the client state management library. It holds global auth state — the current user object, the access token, the refresh token, and an isAuthenticated boolean — so any component can read it."}
-      ],
-      "expected_answer": "Server data (campaigns, donations) must not go in Zustand — that is React Query's job. Component-local state (like whether a modal is open) also must not — that is useState's job.",
-      "key_facts": ["React Query", "useState"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "FU-02",
-      "category": "follow_up",
-      "query": "Which of those layers is the only one allowed to touch the database?",
-      "chat_history": [
-        {"role": "user", "content": "Explain the layered architecture on the backend."},
-        {"role": "assistant", "content": "There is a strict 4-layer architecture: Routes map HTTP verbs to controllers, Controllers handle HTTP concerns only, Services hold business logic, and Repositories handle data access. Each layer talks only to the one directly below it."}
-      ],
-      "expected_answer": "Layer 4, the Repositories. Database queries must never appear outside a repository — writing prisma.something in a service is explicitly banned.",
-      "key_facts": ["repositor"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "FU-03",
-      "category": "follow_up",
-      "query": "What is it built with?",
-      "chat_history": [
-        {"role": "user", "content": "Which library renders the dashboard charts?"},
-        {"role": "assistant", "content": "Recharts — a chart library made for React, used on the dashboard analytics pages."}
-      ],
-      "expected_answer": "Recharts is built with SVG.",
-      "key_facts": ["SVG"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-    {
-      "id": "FU-04",
-      "category": "follow_up",
-      "query": "What happens when you exceed it?",
-      "chat_history": [
-        {"role": "user", "content": "Does the API have a rate limiter?"},
-        {"role": "assistant", "content": "Yes — express-rate-limit caps requests per IP within a time window to prevent brute-force and abuse."}
-      ],
-      "expected_answer": "Exceeding the rate limit returns 429 Too Many Requests.",
-      "key_facts": ["429"],
-      "expected_source_docs": ["ARCHITECTURE.txt"]
-    },
-
-    {
-      "id": "DS-01",
-      "category": "distractor",
-      "query": "What height did the Lunaria Nova plant reach?",
-      "expected_answer": "23 cm.",
-      "key_facts": ["23 cm"],
-      "expected_source_docs": ["notes.txt"]
-    },
-    {
-      "id": "DS-02",
-      "category": "distractor",
-      "query": "What kind of music makes the plant stop growing, and how fast?",
-      "expected_answer": "Heavy metal music — it stops growing within 48 hours.",
-      "key_facts": ["heavy metal", "48 hours"],
-      "expected_source_docs": ["notes.txt"]
-    },
-
-    {
-      "id": "UA-01",
-      "category": "unanswerable",
-      "query": "What is FundForge's Kubernetes deployment strategy and which cloud provider hosts it?",
-      "expected_answer": "ABSTAIN — the corpus says nothing about Kubernetes, deployment, or hosting.",
-      "key_facts": [],
-      "expected_source_docs": []
-    },
-    {
-      "id": "UA-02",
-      "category": "unanswerable",
-      "query": "How much does a FundForge premium subscription cost per month?",
-      "expected_answer": "ABSTAIN — the corpus contains no pricing information.",
-      "key_facts": [],
-      "expected_source_docs": []
+     "role": "assistant",
+     "content": "Recharts, a chart library made for React."
     }
-  ]
+   ]
+  },
+  {
+   "id": "FU-02",
+   "type": "follow_up",
+   "q": "What happens when you exceed it?",
+   "evidence": [
+    [
+     "Returns 429 Too Many Requests",
+     "429 Too Many Requests → Rate limited"
+    ]
+   ],
+   "facts": [
+    "429"
+   ],
+   "history": [
+    {
+     "role": "user",
+     "content": "Does the FundForge API have a rate limiter?"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, express-rate-limit caps requests per IP address."
+    }
+   ]
+  },
+  {
+   "id": "FU-03",
+   "type": "follow_up",
+   "q": "And how long is that valid for if it is posted?",
+   "evidence": [
+    [
+     "SHALL be valid for a maximum of 7 days"
+    ]
+   ],
+   "facts": [
+    "7 days"
+   ],
+   "history": [
+    {
+     "role": "user",
+     "content": "What is needed to reset a memorized secret without biometrics?"
+    },
+    {
+     "role": "assistant",
+     "content": "Two physical authenticators plus a confirmation code sent to an address of record."
+    }
+   ]
+  },
+  {
+   "id": "FU-04",
+   "type": "follow_up",
+   "q": "What about for someone who is married?",
+   "evidence": [
+    [
+     "multiply $1,950 ($1,550 if married)"
+    ]
+   ],
+   "facts": [
+    "1,550"
+   ],
+   "history": [
+    {
+     "role": "user",
+     "content": "How much is added to the standard deduction for a blind single filer?"
+    },
+    {
+     "role": "assistant",
+     "content": "$1,950."
+    }
+   ]
+  },
+  {
+   "id": "FU-05",
+   "type": "follow_up",
+   "q": "What is that compared to?",
+   "evidence": [
+    [
+     "can be thought of as a volunteer fire department"
+    ]
+   ],
+   "facts": [
+    "volunteer fire"
+   ],
+   "history": [
+    {
+     "role": "user",
+     "content": "Can incident response team members be part-time?"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, organisations with limited staffing may use part-time members."
+    }
+   ]
+  },
+  {
+   "id": "FU-06",
+   "type": "follow_up",
+   "q": "Does it have to be taken off the reel first?",
+   "evidence": [
+    [
+     "removing the tape from the reel or cassette prior to Destruction, are unnecessary"
+    ]
+   ],
+   "history": [
+    {
+     "role": "user",
+     "content": "How is magnetic tape destroyed?"
+    },
+    {
+     "role": "assistant",
+     "content": "By incinerating it in a licensed incinerator, or shredding it."
+    }
+   ]
+  },
+  {
+   "id": "UA-01",
+   "type": "unanswerable",
+   "q": "What fine does NIST charge organisations that do not adopt the cybersecurity framework?",
+   "evidence": []
+  },
+  {
+   "id": "UA-02",
+   "type": "unanswerable",
+   "q": "Which vendors sell NIST-certified zero trust products?",
+   "evidence": []
+  },
+  {
+   "id": "UA-03",
+   "type": "unanswerable",
+   "q": "When will version 3.0 of the cybersecurity framework be released?",
+   "evidence": []
+  },
+  {
+   "id": "UA-04",
+   "type": "unanswerable",
+   "q": "How much does a hardware security key cost?",
+   "evidence": []
+  },
+  {
+   "id": "UA-05",
+   "type": "unanswerable",
+   "q": "What is the average salary of an incident handler?",
+   "evidence": []
+  },
+  {
+   "id": "UA-06",
+   "type": "unanswerable",
+   "q": "What are the maximum penalties under the EU AI Act?",
+   "evidence": []
+  },
+  {
+   "id": "UA-07",
+   "type": "unanswerable",
+   "q": "Which AI companies have publicly adopted the AI RMF?",
+   "evidence": []
+  },
+  {
+   "id": "UA-08",
+   "type": "unanswerable",
+   "q": "How do I sanitize the memory of a quantum computer?",
+   "evidence": []
+  },
+  {
+   "id": "UA-09",
+   "type": "unanswerable",
+   "q": "What is the federal corporate income tax rate?",
+   "evidence": []
+  },
+  {
+   "id": "UA-10",
+   "type": "unanswerable",
+   "q": "What tax rate applies to cryptocurrency gains?",
+   "evidence": []
+  },
+  {
+   "id": "UA-11",
+   "type": "unanswerable",
+   "q": "What was the standard deduction for a single filer in 2015?",
+   "evidence": []
+  },
+  {
+   "id": "UA-12",
+   "type": "unanswerable",
+   "q": "What is the daily meal allowance for a business trip to Paris?",
+   "evidence": []
+  },
+  {
+   "id": "UA-13",
+   "type": "unanswerable",
+   "q": "How many phishing incidents did US agencies report in 2023?",
+   "evidence": []
+  },
+  {
+   "id": "UA-14",
+   "type": "unanswerable",
+   "q": "What is the phone number of the IRS office in Chicago?",
+   "evidence": []
+  },
+  {
+   "id": "UA-15",
+   "type": "unanswerable",
+   "q": "What cloud provider hosts FundForge?",
+   "evidence": []
+  },
+  {
+   "id": "UA-16",
+   "type": "unanswerable",
+   "q": "How much does a FundForge premium subscription cost per month?",
+   "evidence": []
+  },
+  {
+   "id": "UA-17",
+   "type": "unanswerable",
+   "q": "How many engineers work on FundForge?",
+   "evidence": []
+  },
+  {
+   "id": "UA-18",
+   "type": "unanswerable",
+   "q": "What is the Latin family name of the Lunaria Nova plant?",
+   "evidence": []
+  },
+  {
+   "id": "UA-19",
+   "type": "unanswerable",
+   "q": "Which brand of shredder does NIST recommend?",
+   "evidence": []
+  },
+  {
+   "id": "UA-20",
+   "type": "unanswerable",
+   "q": "What is the recommended password manager for government staff?",
+   "evidence": []
+  },
+  {
+   "id": "TB-01",
+   "type": "table",
+   "q": "At what income does a single 67-year-old have to file a return?",
+   "evidence": [
+    [
+     "65 or older $16,550"
+    ]
+   ],
+   "facts": [
+    "16,550"
+   ]
+  },
+  {
+   "id": "TB-02",
+   "type": "table",
+   "q": "What 200 DB percentage applies to a car placed in service in November 2024?",
+   "evidence": [
+    [
+     "Oct. 1–Dec. 31, 2024 200 DB 5.0%"
+    ]
+   ],
+   "facts": [
+    "5.0"
+   ]
+  },
+  {
+   "id": "TB-03",
+   "type": "table",
+   "q": "Is protection against verifier impersonation needed at AAL2?",
+   "evidence": [
+    [
+     "Impersonation Resistance Not required Not required Required"
+    ]
+   ],
+   "facts": [
+    "not required|not needed"
+   ]
+  },
+  {
+   "id": "TB-04",
+   "type": "table",
+   "q": "How is the recovery effort rated when outside help is needed?",
+   "evidence": [
+    [
+     "Extended Time to recovery is unpredictable"
+    ]
+   ],
+   "facts": [
+    "extended"
+   ]
+  },
+  {
+   "id": "TB-05",
+   "type": "table",
+   "q": "Is replay resistance needed at AAL1?",
+   "evidence": [
+    [
+     "Replay Resistance Not required"
+    ]
+   ],
+   "facts": [
+    "not required|not needed"
+   ]
+  }
+ ]
 }

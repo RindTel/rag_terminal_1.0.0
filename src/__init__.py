@@ -1,10 +1,9 @@
 """
 QwenRAG source package.
 
-The three entry points reach this package from different working directories
-(`app.py` adds src/, `eval/run_eval.py` adds ../, `test_pipeline.py` adds the
-root), so a plain `import config` from inside src/ is not reliably resolvable.
-Put the repo root on sys.path once, here, so every module below can just
+The entry points reach this package from different working directories
+(`app.py`, `desktop.py`, `eval/run_eval.py`, the tests), so a
+plain `import config` from inside src/ is not reliably resolvable. Put the repo root on sys.path once, here, so every module below can just
 `import config`.
 
 Pragmatic for a single-app repo. If this ever becomes a distributable package,

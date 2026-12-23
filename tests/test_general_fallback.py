@@ -13,9 +13,9 @@ embedding model.
 import pytest
 
 import config
-from src.rag_pipeline import RAGPipeline
+from src.rag_pipeline import RAGPipeline, is_refusal
 
-GENERAL_ANSWER = "⚠️ Not in your documents — from general knowledge: yes."
+GENERAL_ANSWER = "Not in your documents — from general knowledge: yes."
 ABSTENTION = "I couldn't find a clear answer in the uploaded documents."
 
 
@@ -23,7 +23,7 @@ ABSTENTION = "I couldn't find a clear answer in the uploaded documents."
 def pipe(tmp_path):
     u = tmp_path / "u"; v = tmp_path / "v"; u.mkdir(); v.mkdir()
     p = RAGPipeline(uploads_dir=str(u), vectorstore_dir=str(v))
-    p.llm.generate_general = lambda q, h=None: GENERAL_ANSWER
+    p.llm.generate_general = lambda q, h=None, **kw: GENERAL_ANSWER
     return p
 
 
@@ -39,10 +39,29 @@ def _chunk(text="the plant grows in shade", src="doc.txt"):
             "total_chunks": 1, "page_number": None, "chunk_id": "doc_x"}
 
 
-def test_is_abstention():
-    assert RAGPipeline._is_abstention(ABSTENTION)
-    assert RAGPipeline._is_abstention("Sorry, I COULDN'T FIND A CLEAR ANSWER here.")
-    assert not RAGPipeline._is_abstention("The plant grows 23 cm tall.")
+@pytest.mark.parametrize("text", [
+    ABSTENTION,
+    "I couldn’t find a clear answer.",                       # curly apostrophe
+    "The context does not specify the number of engineers.",
+    "The number of engineers is not specified in the given context.",
+    "The provided documents don't mention a price.",
+    "There is no information about salaries in the excerpts.",
+    "Based on the provided documents, there is no specific outcome that covers this.\n\n"
+    "The documents mention:\n* a related topic " + "x" * 500,       # Qwen3.5 explains itself
+    "Based on the context, the allowance is **not explicitly stated**.",
+])
+def test_paraphrased_refusals_are_recognised(text):
+    assert is_refusal(text)
+
+
+@pytest.mark.parametrize("text", [
+    "The plant grows 23 cm tall.",
+    "The rate is 67 cents. The text does not mention 2025.",
+    "Attackers can't guess it.",
+    "The document says users should not share passwords.",
+])
+def test_answers_are_not_mistaken_for_refusals(text):
+    assert not is_refusal(text)
 
 
 def test_empty_index_fallback_on(pipe):
@@ -68,12 +87,13 @@ def test_grounded_answer_stays_grounded(pipe, monkeypatch):
     config.GENERAL_FALLBACK = True
     monkeypatch.setattr(pipe.vector_store, "chunk_count", lambda: 1)
     monkeypatch.setattr(pipe, "retrieve", lambda q, **k: [(_chunk(), 0.9)])
-    pipe.llm.generate = lambda prompt, **kw: "The plant grows 23 cm tall."
+    pipe.llm.generate = lambda prompt, **kw: "The plant grows 23 cm tall [1]. It is blue [4]."
     r = pipe.query("How tall does the plant grow?")
     assert r.grounded is True
     assert r.general_fallback is False
     assert len(r.sources) == 1
-    assert "23 cm" in r.answer
+    assert r.answer == "The plant grows 23 cm tall [1]. It is blue."     # there is no source 4
+    assert r.cited == [1]
 
 
 def test_abstention_triggers_fallback(pipe, monkeypatch):
@@ -98,3 +118,23 @@ def test_abstention_without_fallback_returns_refusal(pipe, monkeypatch):
     assert r.general_fallback is False
     assert r.grounded is True          # strict mode returns the grounded (abstaining) answer as-is
     assert r.answer == ABSTENTION
+
+
+def _stream(pipe, monkeypatch, answer):
+    monkeypatch.setattr(pipe.vector_store, "chunk_count", lambda: 1)
+    monkeypatch.setattr(pipe, "retrieve", lambda q, **k: [(_chunk(), 0.9)])
+    monkeypatch.setattr(pipe.llm, "_tokens", lambda p, s: (w + " " for w in answer.split(" ")))
+    shown = []
+    result = pipe.query("How tall?", general_fallback=True, on_token=shown.append)
+    return result, shown
+
+
+def test_streaming_shows_the_answer(pipe, monkeypatch):
+    answer = "It grows 23 cm tall. That took 14 days under blue light."
+    result, shown = _stream(pipe, monkeypatch, answer)
+    assert result.grounded and shown[-1].strip() == answer
+
+
+def test_streaming_hides_a_refusal_that_will_be_replaced(pipe, monkeypatch):
+    result, shown = _stream(pipe, monkeypatch, ABSTENTION + " Try another question.")
+    assert result.general_fallback and shown == []

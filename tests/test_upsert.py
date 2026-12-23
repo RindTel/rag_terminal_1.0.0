@@ -18,7 +18,7 @@ to get subtly wrong:
         and the index serves stale and fresh content simultaneously.
 
   * test_upsert_does_not_reembed_untouched_files
-        Removal must reuse the vectors already in FAISS. Rebuilding by
+        Replacing one file must not touch the others' vectors. Rebuilding by
         re-embedding every survivor turns a one-file upload into an
         entire-corpus re-encode.
 
@@ -70,7 +70,7 @@ def path(ws, name):
 
 
 def all_text(p):
-    return " ".join(c["text"] for c in p.vector_store._chunks)
+    return " ".join(c["text"] for c in p.vector_store.all_chunks())
 
 
 def test_reindexing_same_file_does_not_duplicate(ws):
@@ -89,10 +89,9 @@ def test_reindexing_same_file_does_not_duplicate(ws):
     )
     assert p.get_indexed_files() == [DOC_A]
 
-    # And the index/metadata stay in step across a restart.
+    # And it stays that way across a restart.
     p2 = open_pipeline(ws)
     assert p2.chunk_count() == first
-    assert p2.vector_store._index.ntotal == first
 
 
 def test_reindexing_many_times_stays_flat(ws):
@@ -142,14 +141,14 @@ def test_upsert_leaves_other_files_intact(ws):
     p = open_pipeline(ws)
     p.ingest_files([path(ws, DOC_A), path(ws, DOC_B)])
     total = p.chunk_count()
-    b_chunks = sum(1 for c in p.vector_store._chunks if c["source_file"] == DOC_B)
+    b_chunks = sum(1 for c in p.vector_store.all_chunks() if c["source_file"] == DOC_B)
 
     # Re-index only A.
     p.ingest_files([path(ws, DOC_A)])
 
     assert p.chunk_count() == total, "upsert of A changed the total chunk count"
     assert sorted(p.get_indexed_files()) == [DOC_A, DOC_B]
-    assert sum(1 for c in p.vector_store._chunks if c["source_file"] == DOC_B) == b_chunks
+    assert sum(1 for c in p.vector_store.all_chunks() if c["source_file"] == DOC_B) == b_chunks
 
     # B is still searchable — its vectors survived the rebuild intact.
     hits = p.retrieve("Which Prisma error maps to 409 Conflict?")
@@ -162,8 +161,7 @@ def test_upsert_does_not_reembed_untouched_files(ws):
     Re-indexing one file must not re-encode the rest of the corpus.
 
     Rebuilding the index by re-embedding every survivor would make a single small
-    upload cost an entire-corpus forward pass. The vectors are already in FAISS;
-    the rebuild must reconstruct them instead.
+    upload cost an entire-corpus forward pass.
     """
     p = open_pipeline(ws)
     p.ingest_files([path(ws, DOC_A), path(ws, DOC_B)])
@@ -182,11 +180,10 @@ def test_upsert_does_not_reembed_untouched_files(ws):
 
     assert embedded, "nothing was embedded — the new chunks must still be encoded"
 
-    # Only A's text may be re-encoded. B's vectors come from reconstruct().
+    # Only A's text may be re-encoded.
     b_text = TEXT_B[:60]
     assert not any(b_text in t for t in embedded), (
-        f"re-embedded untouched file {DOC_B} — removal is recomputing vectors "
-        f"instead of reconstructing them ({len(embedded)} texts encoded)"
+        f"re-embedded untouched file {DOC_B} ({len(embedded)} texts encoded)"
     )
 
 

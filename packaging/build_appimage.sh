@@ -47,13 +47,20 @@ open(sys.argv[1], "wb").write(base64.b64decode(
 PY
 fi
 
-# appimagetool (no FUSE needed with --appimage-extract-and-run).
-TOOL="/tmp/appimagetool-x86_64.AppImage"
-if [ ! -x "$TOOL" ]; then
-  curl -sSL -o "$TOOL" \
-    https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
-  chmod +x "$TOOL"
-fi
+# Fixed versions with checksums: these run on the build machine and end up in the release.
+fetch() {   # fetch <url> <sha256> <file>
+  [ -f "$3" ] || curl -fsSL -o "$3" "$1"
+  echo "$2  $3" | sha256sum -c --quiet - || { rm -f "$3"; echo "Bad checksum: $1"; exit 1; }
+}
+TOOLS="$ROOT/build/appimage-tools"
+mkdir -p "$TOOLS"
+fetch https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
+  ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 "$TOOLS/appimagetool"
+fetch https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
+  2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d "$TOOLS/runtime"
+chmod +x "$TOOLS/appimagetool"
 
-ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" "$OUT"
+# No FUSE needed with --appimage-extract-and-run.
+ARCH=x86_64 "$TOOLS/appimagetool" --appimage-extract-and-run --runtime-file "$TOOLS/runtime" "$APPDIR" "$OUT"
+rm -rf "$APPDIR"
 echo "AppImage -> $OUT"

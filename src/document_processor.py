@@ -9,8 +9,8 @@ Chunking strategy — sized in TOKENS, using the embedding model's own tokenizer
   - Chunk size: 220 tokens
   - Overlap:    32 tokens
 
-Why tokens and not words: the encoder (all-MiniLM-L6-v2) has a hard ceiling of
-256 tokens and SILENTLY discards everything past it. Chunking at 512 *words*
+Why tokens and not words: the encoder has a hard ceiling (config.EMBED_MAX_SEQ)
+and SILENTLY discards everything past it. Chunking at 512 *words*
 produced ~875-token chunks, of which only the first 254 were ever embedded —
 so two thirds of every document sat in the index, unreachable by search.
 
@@ -21,17 +21,11 @@ within the limit before it is emitted.
 
 import os
 import re
-import hashlib
 import logging
-import statistics
 from dataclasses import dataclass
-from typing import List, Optional, Callable
+from typing import List, Optional, Callable, Tuple
 
 logger = logging.getLogger(__name__)
-
-# Used only when DocumentProcessor is constructed without a tokenizer provider
-# (standalone use). RAGPipeline always injects the live encoder's tokenizer.
-_DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 # Data model
 
@@ -43,18 +37,6 @@ class DocumentChunk:
     chunk_index: int
     page_number: Optional[int] = None
 
-    # Identity of THIS CHUNK, not of the document. It is a hash of the chunk's
-    # own text, so it changes whenever the text changes — which makes it useful
-    # for change detection, and useless as a key for replacing a document.
-    # (Upsert keys on source_file; see VectorStore.upsert_chunks.)
-    chunk_id: str = ""
-
-    def __post_init__(self):
-        content_hash = hashlib.md5(
-            f"{self.source_file}:{self.chunk_index}:{self.text[:50]}".encode()
-        ).hexdigest()[:12]
-        self.chunk_id = f"{os.path.splitext(self.source_file)[0]}_{content_hash}"
-
 # Core processor
 
 class DocumentProcessor:
@@ -65,10 +47,10 @@ class DocumentProcessor:
 
     def __init__(
         self,
+        tokenizer_provider: Callable,
+        max_seq_provider: Callable,
         chunk_tokens: int = 220,
         chunk_overlap_tokens: int = 32,
-        tokenizer_provider: Optional[Callable] = None,
-        max_seq_provider: Optional[Callable] = None,
     ):
         """
         Args:
@@ -76,7 +58,7 @@ class DocumentProcessor:
                                   EMBEDDING model's tokenizer.
             chunk_overlap_tokens: Tokens repeated at chunk boundaries.
             tokenizer_provider:   Zero-arg callable returning the embedding
-                                  model's tokenizer. A callable (not the
+                                  model's tokenizers.Tokenizer. A callable (not the
                                   tokenizer itself) so the model stays lazily
                                   loaded — nothing is loaded at construction.
             max_seq_provider:     Zero-arg callable returning the encoder's hard
@@ -85,44 +67,14 @@ class DocumentProcessor:
         self.chunk_tokens = chunk_tokens
         self.chunk_overlap_tokens = chunk_overlap_tokens
 
-        self._tokenizer_provider = tokenizer_provider
-        self._max_seq_provider = max_seq_provider
-        self._tokenizer = None
-        self._max_seq = None
+        self._get_tokenizer = tokenizer_provider
+        self._get_max_seq = max_seq_provider
 
         if chunk_overlap_tokens >= chunk_tokens:
             raise ValueError(
                 f"chunk_overlap_tokens ({chunk_overlap_tokens}) must be smaller "
                 f"than chunk_tokens ({chunk_tokens}) — otherwise the window never advances."
             )
-
-    # Tokenizer access (lazy)
-
-    def _get_tokenizer(self):
-        if self._tokenizer is None:
-            if self._tokenizer_provider is not None:
-                self._tokenizer = self._tokenizer_provider()
-            else:
-                from transformers import AutoTokenizer
-                logger.info(f"Loading tokenizer '{_DEFAULT_EMBEDDING_MODEL}' for chunking ...")
-                self._tokenizer = AutoTokenizer.from_pretrained(_DEFAULT_EMBEDDING_MODEL)
-
-            if not getattr(self._tokenizer, "is_fast", False):
-                raise RuntimeError(
-                    "Chunking needs a fast tokenizer (for offset mapping). "
-                    f"Got a slow tokenizer for '{_DEFAULT_EMBEDDING_MODEL}'."
-                )
-        return self._tokenizer
-
-    def _get_max_seq(self) -> int:
-        if self._max_seq is None:
-            self._max_seq = self._max_seq_provider() if self._max_seq_provider else 256
-        return self._max_seq
-
-    def _content_budget(self) -> int:
-        """Tokens available for actual text, after [CLS]/[SEP] are reserved."""
-        tok = self._get_tokenizer()
-        return self._get_max_seq() - tok.num_special_tokens_to_add(pair=False)
 
     # Public interface 
 
@@ -175,8 +127,7 @@ class DocumentProcessor:
             doc = fitz.open(file_path)
             for page_num in range(len(doc)):
                 page = doc.load_page(page_num)
-                text = page.get_text("text")
-                text = self._clean_text(text)
+                text = self._clean_text(self._page_text(page))
                 if text.strip():
                     pages.append({"page": page_num + 1, "text": text})
             doc.close()
@@ -184,9 +135,55 @@ class DocumentProcessor:
             raise RuntimeError(f"Could not read PDF '{file_path}': {e}")
 
         if not pages:
-            raise ValueError(f"No readable text found in PDF '{file_path}'.")
+            raise ValueError("No readable text found. It may be a scan: this app cannot read images.")
 
         return pages
+
+    @staticmethod
+    def _page_text(page) -> str:
+        """
+        The page's text, with ruled tables written one row per line. Plain extraction
+        lists the cells one by one, so values lose their row and column.
+        """
+        import fitz
+        fitz.no_recommend_layout()      # find_tables prints an advert otherwise
+        tables = []
+        for table in page.find_tables(strategy="lines_strict").tables:
+            rows, label = [], ""
+            for row in table.extract():
+                cells = [" ".join((c or "").split()) for c in row]
+                # A label cell spanning several rows is only filled in the first one.
+                label = cells[0] or label
+                if any(cells[1:]):
+                    cells[0] = label
+                if any(cells):
+                    rows.append(" | ".join(c for c in cells if c))
+            if len(rows) > 1 and table.col_count > 1:
+                tables.append((table.bbox, "\n".join(rows)))
+        if not tables:
+            return page.get_text("text")
+
+        parts, placed = [], set()
+        for x0, y0, x1, y1, text, _, kind in page.get_text("blocks"):
+            if kind != 0:
+                continue
+            x, y = (x0 + x1) / 2, (y0 + y1) / 2
+            inside = next((i for i, (b, _) in enumerate(tables) if b[0] <= x <= b[2] and b[1] <= y <= b[3]), None)
+            if inside is None:
+                parts.append(text)
+            elif inside not in placed:
+                placed.add(inside)
+                parts.append(tables[inside][1] + "\n")
+        return "\n".join(parts)
+
+    @staticmethod
+    def unreadable_pages(file_path: str) -> Tuple[List[int], int]:
+        """(numbers of PDF pages that hold images but no text, page count)."""
+        if not file_path.lower().endswith(".pdf"):
+            return [], 0
+        import fitz
+        with fitz.open(file_path) as doc:
+            return [p.number + 1 for p in doc if not p.get_text().strip() and p.get_images()], len(doc)
 
     def _extract_txt(self, file_path: str) -> List[dict]:
         """
@@ -247,7 +244,8 @@ class DocumentProcessor:
             return []
 
         tokenizer = self._get_tokenizer()
-        budget = self._content_budget()
+        # Tokens available for actual text, after [CLS]/[SEP] are reserved.
+        budget = self._get_max_seq() - tokenizer.num_special_tokens_to_add(False)
 
         if self.chunk_tokens > budget:
             raise ValueError(
@@ -262,14 +260,9 @@ class DocumentProcessor:
         if not text.strip():
             return []
 
-        enc = tokenizer(
-            text,
-            add_special_tokens=False,
-            return_offsets_mapping=True,
-            verbose=False,          # suppress the harmless "longer than 256" notice
-        )
-        offsets = enc["offset_mapping"]
-        word_ids = enc.word_ids()
+        enc = tokenizer.encode(text, add_special_tokens=False)
+        offsets = enc.offsets
+        word_ids = enc.word_ids
         n_tokens = len(offsets)
         if n_tokens == 0:
             return []
@@ -309,7 +302,6 @@ class DocumentProcessor:
             nxt = max(start + 1, end - self.chunk_overlap_tokens)
             start = self._snap_to_word_start(word_ids, nxt, floor=start + 1)
 
-        self._log_token_stats(chunks, tokenizer, filename)
         return chunks
 
     def _flatten_pages(self, pages: List[dict]):
@@ -356,35 +348,13 @@ class DocumentProcessor:
         to the original token run — so verify rather than assume. This is the
         exact assumption whose failure caused the original bug.
         """
-        enc = tokenizer(chunk_text, add_special_tokens=False,
-                        return_offsets_mapping=True, verbose=False)
-        ids = enc["input_ids"]
-        if len(ids) <= budget:
+        enc = tokenizer.encode(chunk_text, add_special_tokens=False)
+        if len(enc.ids) <= budget:
             return chunk_text
 
-        cut = enc["offset_mapping"][budget - 1][1]
+        cut = enc.offsets[budget - 1][1]
         logger.warning(
             "Chunk re-encoded to %d tokens (budget %d) after boundary snapping — "
-            "trimming tail.", len(ids), budget,
+            "trimming tail.", len(enc.ids), budget,
         )
         return chunk_text[:cut].strip()
-
-    def _log_token_stats(self, chunks: List[DocumentChunk], tokenizer, filename: str):
-        if not chunks:
-            return
-        lens = [
-            len(tokenizer(c.text, add_special_tokens=True, verbose=False)["input_ids"])
-            for c in chunks
-        ]
-        limit = self._get_max_seq()
-        over = sum(1 for n in lens if n > limit)
-        logger.info(
-            "  '%s': %d chunks — tokens min/median/max = %d/%d/%d (limit %d, over: %d)",
-            filename, len(chunks), min(lens), int(statistics.median(lens)),
-            max(lens), limit, over,
-        )
-        if over:
-            logger.error(
-                "%d chunk(s) from '%s' STILL exceed the encoder limit — they will be "
-                "silently truncated at embed time.", over, filename,
-            )

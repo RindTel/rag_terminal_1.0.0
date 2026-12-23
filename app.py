@@ -1,5 +1,5 @@
 """
-RAG - Local RAG application using Qwen 2.5 7B 
+RAG - Local RAG application
 Main Streamlit application — retro CRT terminal aesthetic.
 """
 
@@ -28,7 +28,9 @@ st.set_page_config(
 st.markdown("""
 <style>
 /* ── Fonts ── */
-@import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=VT323&display=swap');
+/* Bundled in static/, so the app never contacts a font server. */
+@font-face { font-family: 'VT323'; src: url('app/static/VT323-Regular.ttf') format('truetype'); }
+@font-face { font-family: 'Share Tech Mono'; src: url('app/static/ShareTechMono-Regular.ttf') format('truetype'); }
 
 /* ── Root variables ── */
 :root {

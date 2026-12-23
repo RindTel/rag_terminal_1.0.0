@@ -62,7 +62,7 @@ def test_flag_off_is_pure_vector(pipe):
         "How are passwords validated?", top_k=pipe.top_k,
         score_threshold=pipe.score_threshold,
     )
-    assert [c["chunk_id"] for c, _ in hits] == [c["chunk_id"] for c, _ in ref]
+    assert [c["id"] for c, _ in hits] == [c["id"] for c, _ in ref]
 
 
 def test_hybrid_finds_exact_token_acronym(pipe):
@@ -85,23 +85,23 @@ def test_hybrid_finds_error_code(pipe):
     assert any("P2002" in c["text"] for c, _ in hits)
 
 
-def test_bm25_index_rebuilds_after_mutation(pipe):
-    """The keyword index must track the store, not go stale after an upsert."""
-    from src.hybrid_retriever import HybridRetriever
-    hr = HybridRetriever(pipe.vector_store)
-
-    hr._ensure_bm25()
-    v1 = hr._bm25_version
-    assert v1 == pipe.vector_store._version
-
-    # Remove a file — store mutates, version bumps, BM25 must rebuild.
+def test_keywords_follow_deletions(pipe):
+    store = pipe.vector_store
+    assert store.keyword_search("tomatoes")
     pipe.delete_file(DISTRACTOR)
-    hr._ensure_bm25()
-    assert hr._bm25_version == pipe.vector_store._version
-    assert hr._bm25_version != v1
-    # The rebuilt keyword corpus excludes the deleted file's content.
-    assert all(c["source_file"] == DOC for c in hr._bm25_chunks)
-    assert not any("tomatoes" in c["text"].lower() for c in hr._bm25_chunks)
+    assert store.keyword_search("tomatoes") == []
+
+
+def test_keyword_search_ignores_question_words_and_word_endings(pipe):
+    """Filler words must not match, and "ripening tomato" must find "Tomatoes ripen"."""
+    store = pipe.vector_store
+    assert {c["source_file"] for c, _ in store.keyword_search("What is the ripening tomato for?")} == {DISTRACTOR}
+
+
+@pytest.mark.parametrize("query", ['"', "AND OR NOT", "a:b* (c", "???", "", "what is it"])
+def test_keyword_search_accepts_any_text(pipe, query):
+    """The search syntax of SQLite must never reach the user as an error."""
+    pipe.vector_store.keyword_search(query)
 
 
 def test_rerank_gate_is_off_by_default(pipe):

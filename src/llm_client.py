@@ -16,7 +16,7 @@ Both share _RagPromptMixin (assemble/prompt_budget/rewrite-cleaning), because th
 prompt construction and token budgeting are backend-agnostic — they depend only
 on num_ctx/num_predict and the retrieved chunks, not on how tokens are generated.
 
-Model: qwen2.5 (7b via Ollama in dev, 3b GGUF in the bundle)
+Model: qwen2.5:7b via Ollama in development, Qwen3.5-2B GGUF in the bundle
   - Excellent English + code understanding
   - Strong at following RAG-style "answer from context" instructions
 """
@@ -26,9 +26,11 @@ import re
 import json
 import math
 import logging
+import threading
 import requests
+from contextlib import closing
 from dataclasses import dataclass, field
-from typing import Iterator, List, Dict, Optional
+from typing import Callable, Iterator, List, Dict, Optional, Tuple
 
 import config
 
@@ -41,22 +43,15 @@ logger = logging.getLogger(__name__)
 # ones we most want the model to see. So we must know the prompt's token cost
 # BEFORE sending it, and drop the lowest-ranked chunks ourselves.
 #
-# There is no way to count Qwen tokens exactly without a round-trip:
-#   - Ollama exposes no /api/tokenize (404).
-#   - `num_predict: 0` is ignored — it generates anyway, so there is no dry-run.
-#   - `num_predict: 1` does return an exact prompt_eval_count, but that is one
-#     HTTP call per count; a packing loop would need one per chunk.
-#   - The model is user-switchable (qwen/llama/mistral), so pinning one
-#     tokenizer would be wrong for the others.
+# llama.cpp can count exactly (LlamaCppClient.count_tokens). Ollama has no tokenize call,
+# and the user can switch models, so there we estimate, and lean towards OVER-counting:
+# an under-count would bring the silent truncation back.
 #
-# So we estimate locally, biased to OVER-count. An under-count would recreate
-# the exact silent truncation we are fixing, so the bias must always be upward.
-# Calibrated against real prompt_eval_count on this corpus:
-#     prose            4.17 - 4.75 chars/token
-#     ASCII art / code 3.72 chars/token   <- worst case
-# 3.5 sits below the worst observed ratio, so it over-counts on every sample.
+# Digits and punctuation cost about a token each, so tables need far more tokens than
+# prose of the same length. Checked against Qwen's tokenizer on 1,511 real chunks: the
+# estimate averages 1.65 times the true count, and the worst full prompt 0.90.
 
-CHARS_PER_TOKEN = 3.5
+CHARS_PER_TOKEN = 4.0       # letters and spaces only
 
 # Ollama wraps the prompt in the model's chat template (<|im_start|>system ...).
 # Those tokens count against num_ctx but never appear in our text: an 18-char
@@ -72,9 +67,28 @@ def estimate_tokens(text: str) -> int:
     Conservative token count. Deliberately over-estimates — see above.
     Never let this under-count; that is the bug, not a rounding detail.
     """
-    if not text:
-        return 0
-    return math.ceil(len(text) / CHARS_PER_TOKEN)
+    symbols = sum(not (c.isalpha() or c.isspace()) for c in text)
+    return math.ceil((len(text) - symbols) / CHARS_PER_TOKEN) + symbols
+
+
+# [2] or [1, 3], but not code: `[2]`, items[2].
+_CITATION = re.compile(r"```.*?```|`[^`\n]*`|(?:[ \t]|(?<!\w))\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]", re.S)
+
+
+def check_citations(answer: str, n_sources: int) -> Tuple[str, List[int]]:
+    """Remove citations of excerpts that do not exist. Returns (answer, numbers cited)."""
+    cited = set()
+
+    def check(m):
+        if m.group(1) is None:      # code
+            return m.group(0)
+        numbers = [int(x) for x in m.group(1).split(",")]
+        real = [x for x in numbers if 1 <= x <= n_sources]
+        cited.update(real)
+        if real == numbers:
+            return m.group(0)
+        return f" [{', '.join(map(str, real))}]" if real else ""
+    return _CITATION.sub(check, answer), sorted(cited)
 
 
 @dataclass
@@ -101,7 +115,7 @@ RULES:
 2. If the context does not contain enough information to answer, say:
    "I couldn't find a clear answer in the uploaded documents. Please try rephrasing or upload more relevant documents."
 3. Be concise and accurate.
-4. When citing specific facts, mention which document they come from.
+4. After each fact, put the number of the excerpt it came from in square brackets, like [2].
 5. Never make up information that isn't in the context."""
 
 RAG_PROMPT_TEMPLATE = """CONTEXT (excerpts from uploaded documents):
@@ -119,9 +133,12 @@ Answer based only on the context above:"""
 GENERAL_SYSTEM_PROMPT = """You are a helpful assistant. The user's question could NOT be answered from their uploaded documents.
 
 Answer from your own general knowledge. Begin your reply with EXACTLY this line, on its own:
-⚠️ Not in your documents — from general knowledge:
+Not in your documents — from general knowledge:
 
 Then give a concise, accurate answer. If you genuinely do not know, say so plainly. Never claim or imply this information came from the user's documents."""
+
+
+SUMMARY_SYSTEM_PROMPT = """You summarise documents. Use ONLY the text you are given. Never add outside information. Be concise and keep important names, numbers and dates."""
 
 
 # Shared prompt/budget logic (backend-agnostic)
@@ -144,6 +161,9 @@ class _RagPromptMixin:
         return line.strip('"\'' + '`').strip()
 
     # RAG helper
+
+    def count_tokens(self, text: str) -> int:
+        return estimate_tokens(text)
 
     def prompt_budget(self) -> int:
         """
@@ -174,7 +194,8 @@ class _RagPromptMixin:
         turns = []
         for msg in chat_history[-6:]:
             role = "User" if msg["role"] == "user" else "Assistant"
-            turns.append(f"{role}: {msg['content'][:300]}")
+            # Old citation numbers would point at the wrong excerpts in this prompt.
+            turns.append(f"{role}: {check_citations(msg['content'], 0)[0][:300]}")
         if not turns:
             return ""
         return "RECENT CONVERSATION HISTORY:\n" + "\n".join(turns) + "\n\n"
@@ -199,8 +220,8 @@ class _RagPromptMixin:
         budget = self.prompt_budget()
 
         history = self._format_history(chat_history)
-        scaffold = estimate_tokens(RAG_PROMPT_TEMPLATE.format(context="", question=question))
-        fixed = estimate_tokens(SYSTEM_PROMPT) + scaffold
+        scaffold = self.count_tokens(RAG_PROMPT_TEMPLATE.format(context="", question=question))
+        fixed = self.count_tokens(SYSTEM_PROMPT) + scaffold
 
         def build(used: List[Dict], hist: str) -> str:
             context = "\n\n".join(self._format_chunk(i, c) for i, c in enumerate(used, 1))
@@ -209,19 +230,19 @@ class _RagPromptMixin:
         # History is the first thing sacrificed — it is conversational polish,
         # whereas the context chunks are the entire basis for a grounded answer.
         history_dropped = False
-        if retrieved_chunks and fixed + estimate_tokens(history) >= budget:
+        if retrieved_chunks and fixed + self.count_tokens(history) >= budget:
             logger.warning(
                 "Prompt budget (%d) exhausted before any context chunk fit — dropping chat history.",
                 budget,
             )
             history, history_dropped = "", True
 
-        spent = fixed + estimate_tokens(history)
+        spent = fixed + self.count_tokens(history)
         used: List[Dict] = []
         dropped: List[Dict] = []
 
         for chunk in retrieved_chunks:
-            cost = estimate_tokens(self._format_chunk(len(used) + 1, chunk)) + 2  # +2 for the "\n\n" joiner
+            cost = self.count_tokens(self._format_chunk(len(used) + 1, chunk)) + 2  # +2 for the "\n\n" joiner
             if spent + cost <= budget:
                 used.append(chunk)
                 spent += cost
@@ -240,7 +261,7 @@ class _RagPromptMixin:
                     "Top-ranked chunk alone exceeds the prompt budget — truncating it to fit."
                 )
                 used, dropped = [head], list(retrieved_chunks[1:])
-                spent += estimate_tokens(self._format_chunk(1, head))
+                spent += self.count_tokens(self._format_chunk(1, head))
 
         if dropped:
             logger.warning(
@@ -258,29 +279,42 @@ class _RagPromptMixin:
             history_dropped=history_dropped,
         )
 
-    def build_rag_prompt(
+    def generate(
         self,
-        question: str,
-        retrieved_chunks: List[Dict],
-        chat_history: Optional[List[Dict]] = None,
+        prompt: str,
+        system: str = SYSTEM_PROMPT,
+        on_token: Optional[Callable[[str], None]] = None,
     ) -> str:
-        """Budget-aware prompt string. Thin wrapper over assemble()."""
-        return self.assemble(question, retrieved_chunks, chat_history).prompt
+        """
+        Return the full answer. on_token is called with the text SO FAR each time it
+        grows. Raises if the backend fails.
+        """
+        text = ""
+        # closing(): if on_token raises, release the backend now, not at garbage collection.
+        with closing(self._tokens(prompt, system)) as tokens:
+            for token in tokens:
+                text += token
+                if on_token:
+                    on_token(text)
+        return text.strip()
+
+    def _tokens(self, prompt: str, system: str) -> Iterator[str]:
+        """The model call: yield pieces of the answer. Implemented per backend."""
+        raise NotImplementedError
 
     def generate_general(
         self,
         question: str,
         chat_history: Optional[List[Dict]] = None,
+        on_token: Optional[Callable[[str], None]] = None,
     ) -> str:
         """
         Answer from the model's own general knowledge (NO document context), using
         GENERAL_SYSTEM_PROMPT so the reply self-labels as not-from-your-documents.
-        Backend-agnostic: relies on generate()'s `system` override, which both
-        OllamaClient and LlamaCppClient implement.
         """
         hist = self._format_history(chat_history)
         prompt = f"{hist}QUESTION: {question}\n\nAnswer:"
-        return self.generate(prompt, system=GENERAL_SYSTEM_PROMPT)
+        return self.generate(prompt, GENERAL_SYSTEM_PROMPT, on_token)
 
     # Query rewriting (backend-agnostic prompt + guard rails; each backend only
     # supplies _raw_rewrite, the actual model call).
@@ -334,7 +368,6 @@ class _RagPromptMixin:
 class OllamaClient(_RagPromptMixin):
     """
     Thin wrapper around the Ollama HTTP API.
-    Supports both streaming and non-streaming completions.
     """
 
     def __init__(
@@ -397,64 +430,11 @@ class OllamaClient(_RagPromptMixin):
             pass
         return []
 
-    # Core generation
-
-    def generate(
-        self,
-        prompt: str,
-        stream: bool = False,
-        system: str = None,
-    ) -> str:
-        """
-        Non-streaming generation using /api/generate.
-        Returns the full response text. `system` overrides the default system
-        prompt (used by the general-knowledge fallback).
-        """
+    def _tokens(self, prompt: str, system: str) -> Iterator[str]:
         payload = {
             "model":  self.model,
             "prompt": prompt,
-            "system": system if system is not None else SYSTEM_PROMPT,
-            "stream": False,
-            "options": {
-                "temperature": self.temperature,
-                "top_p":       self.top_p,
-                "num_ctx":     self.num_ctx,
-                "num_predict": self.num_predict,
-            },
-        }
-
-        try:
-            resp = requests.post(
-                f"{self.base_url}/api/generate",
-                json=payload,
-                timeout=120,   # Allow up to 2 minutes for slow CPU inference
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return data.get("response", "").strip()
-
-        except requests.exceptions.ConnectionError:
-            raise ConnectionError(
-                "Cannot connect to Ollama. Make sure it's running:\n"
-                "  ollama serve"
-            )
-        except requests.exceptions.Timeout:
-            raise TimeoutError(
-                "Ollama took too long to respond. "
-                "Try a smaller model like 'qwen2.5:3b' or reduce num_predict."
-            )
-        except requests.exceptions.HTTPError as e:
-            raise RuntimeError(f"Ollama HTTP error: {e}")
-
-    def generate_stream(self, prompt: str, system: str = None) -> Iterator[str]:
-        """
-        Streaming generation — yields text tokens as they arrive.
-        Use this in Streamlit with st.write_stream() for a typing effect.
-        """
-        payload = {
-            "model":  self.model,
-            "prompt": prompt,
-            "system": system if system is not None else SYSTEM_PROMPT,
+            "system": system,
             "stream": True,
             "options": {
                 "temperature": self.temperature,
@@ -463,32 +443,24 @@ class OllamaClient(_RagPromptMixin):
                 "num_predict": self.num_predict,
             },
         }
-
         try:
-            with requests.post(
-                f"{self.base_url}/api/generate",
-                json=payload,
-                stream=True,
-                timeout=180,
-            ) as resp:
+            # The timeout is per wait, not for the whole answer: it covers reading the
+            # prompt, which is the slow part on a CPU.
+            with requests.post(f"{self.base_url}/api/generate", json=payload,
+                               stream=True, timeout=180) as resp:
                 resp.raise_for_status()
                 for line in resp.iter_lines():
-                    if not line:
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                        token = chunk.get("response", "")
-                        if token:
-                            yield token
-                        if chunk.get("done", False):
-                            break
-                    except json.JSONDecodeError:
-                        continue
-
-        except requests.exceptions.ConnectionError:
-            yield "\n\n❌ Cannot connect to Ollama. Run `ollama serve` in a terminal."
+                    data = json.loads(line) if line else {}
+                    if data.get("error"):
+                        raise RuntimeError(f"Ollama error: {data['error']}")
+                    if data.get("response"):
+                        yield data["response"]
         except requests.exceptions.Timeout:
-            yield "\n\n❌ Generation timed out. Try a smaller model or shorter context."
+            raise TimeoutError("Ollama took too long to respond. Try a smaller model like 'qwen2.5:3b'.")
+        except requests.exceptions.ConnectionError:
+            raise ConnectionError("Cannot connect to Ollama. Make sure it's running:\n  ollama serve")
+        except requests.exceptions.HTTPError as e:
+            raise RuntimeError(f"Ollama HTTP error: {e}")
 
     # Query rewriting — model call only; prompt + guard rails live in the mixin.
 
@@ -517,7 +489,7 @@ class LlamaCppClient(_RagPromptMixin):
     sidebar status.
 
     Exposes the same surface RAGPipeline/UI rely on (is_available, is_model_pulled,
-    list_models, generate, generate_stream, rewrite_query) plus the shared
+    list_models, generate, rewrite_query) plus the shared
     prompt/budget logic from _RagPromptMixin.
     """
 
@@ -538,6 +510,8 @@ class LlamaCppClient(_RagPromptMixin):
         self.num_ctx     = num_ctx if num_ctx is not None else config.LLM_NUM_CTX
         self.num_predict = num_predict if num_predict is not None else config.LLM_NUM_PREDICT
         self._llama = None
+        # A Llama context is not thread-safe, and browser tabs share this client.
+        self._lock = threading.Lock()
 
     # Model loading (lazy)
 
@@ -556,13 +530,23 @@ class LlamaCppClient(_RagPromptMixin):
                     "LLAMACPP_MODEL_PATH or bundle the model under resources/models/."
                 )
             logger.info("Loading GGUF model '%s' (n_ctx=%d) ...", self.model_path, self.num_ctx)
-            self._llama = Llama(
-                model_path=self.model_path,
-                n_ctx=self.num_ctx,
-                verbose=False,
-            )
+            options = dict(model_path=self.model_path, n_ctx=self.num_ctx, verbose=False)
+            try:
+                self._llama = Llama(n_gpu_layers=config.LLAMACPP_GPU_LAYERS, **options)
+            except ValueError as e:         # typically: not enough free memory on the card
+                if config.LLAMACPP_GPU_LAYERS == 0:
+                    raise
+                logger.warning("Could not load the model on the GPU (%s). Using the CPU.", e)
+                # With 0 layers alone it would still reserve working memory on the card.
+                self._llama = Llama(n_gpu_layers=0, offload_kqv=False, op_offload=False, **options)
             logger.info("llama.cpp model ready.")
         return self._llama
+
+    def count_tokens(self, text: str) -> int:
+        """Exact."""
+        with self._lock:
+            llama = self._get_llama()
+        return len(llama.tokenize(text.encode("utf-8"), add_bos=False))
 
     # Health checks
 
@@ -577,55 +561,29 @@ class LlamaCppClient(_RagPromptMixin):
     def list_models(self) -> List[str]:
         return [self.model]
 
-    # Core generation
-
-    def _messages(self, prompt: str, system: str = None) -> List[Dict]:
+    def _tokens(self, prompt: str, system: str) -> Iterator[str]:
         # create_chat_completion applies the GGUF's own chat template, matching
         # how Ollama wraps `system` + `prompt`.
-        return [
-            {"role": "system", "content": system if system is not None else SYSTEM_PROMPT},
-            {"role": "user",   "content": prompt},
-        ]
-
-    def generate(self, prompt: str, stream: bool = False, system: str = None) -> str:
-        """Non-streaming generation. Returns the full response text. `system`
-        overrides the default system prompt (used by the general-knowledge fallback)."""
-        llama = self._get_llama()
-        out = llama.create_chat_completion(
-            messages=self._messages(prompt, system),
-            temperature=self.temperature,
-            top_p=self.top_p,
-            max_tokens=self.num_predict,
-            stream=False,
-        )
-        return (out["choices"][0]["message"]["content"] or "").strip()
-
-    def generate_stream(self, prompt: str, system: str = None) -> Iterator[str]:
-        """Streaming generation — yields text tokens as they arrive."""
-        try:
-            llama = self._get_llama()
-        except Exception as e:
-            # Mirror OllamaClient.generate_stream: surface the failure as text
-            # rather than raising inside the Streamlit stream.
-            yield f"\n\n❌ {e}"
-            return
-        for chunk in llama.create_chat_completion(
-            messages=self._messages(prompt, system),
-            temperature=self.temperature,
-            top_p=self.top_p,
-            max_tokens=self.num_predict,
-            stream=True,
-        ):
-            token = chunk["choices"][0].get("delta", {}).get("content", "")
-            if token:
-                yield token
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+        with self._lock:
+            for chunk in self._get_llama().create_chat_completion(
+                messages=messages,
+                temperature=self.temperature,
+                top_p=self.top_p,
+                max_tokens=self.num_predict,
+                stream=True,
+            ):
+                token = chunk["choices"][0].get("delta", {}).get("content")
+                if token:
+                    yield token
 
     # Query rewriting — model call only; prompt + guard rails live in the mixin.
 
     def _raw_rewrite(self, prompt: str) -> str:
-        out = self._get_llama().create_completion(
-            prompt=prompt, temperature=0.0, seed=0, max_tokens=64,
-        )
+        with self._lock:
+            out = self._get_llama().create_completion(
+                prompt=prompt, temperature=0.0, seed=0, max_tokens=64,
+            )
         return (out["choices"][0]["text"] or "").strip()
 
 
@@ -641,7 +599,9 @@ def create_llm_client(model: str = None, backend: str = None, **kwargs):
     """
     backend = (backend or config.LLM_BACKEND).lower()
     if backend == "llamacpp":
-        return LlamaCppClient(model=model, **kwargs)
+        # `model` is an Ollama tag. The GGUF path decides what runs here, so let the
+        # client name itself after that file instead of showing the wrong model.
+        return LlamaCppClient(**kwargs)
     if backend == "ollama":
         return OllamaClient(model=model, **kwargs)
     raise ValueError(

@@ -3,16 +3,26 @@
 Goal: a **double-click, zero-setup** app. No Python, no Ollama, no pip, no
 internet — everything is bundled.
 
+## Build environment
+
+Python 3.12, with the versions CI uses. For Windows, replace `vulkan` with `cpu`:
+
+    pip install -r requirements-bundle.txt pyinstaller huggingface_hub -c constraints.txt
+    pip install llama-cpp-python -c constraints.txt --only-binary llama-cpp-python \
+        --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan
+
+On Linux, `libvulkan.so.1` must be installed on the build machine, so that it is bundled.
+
 ## Pipeline
 
-1. `python packaging/fetch_resources.py` — downloads the GGUF LLM, the fastembed
-   ONNX embedder + reranker, and the chunking tokenizer into `resources/` (~2.5 GB).
+1. `python packaging/fetch_resources.py` — downloads the GGUF LLM and the fastembed
+   ONNX embedder + reranker into `resources/` (~1.5 GB).
 2. `pyinstaller --noconfirm packaging/qwenrag.spec` — freezes `desktop.py` + `app.py`
-   into `dist/QwenRAG/` (onedir). Torch is excluded; the frozen app runs the ONNX
-   path (`EMBED_BACKEND=fastembed`, `LLM_BACKEND=llamacpp`, auto-selected when frozen).
+   into `dist/QwenRAG/` (onedir). Torch is excluded. The frozen app selects
+   `LLM_BACKEND=llamacpp`; everything else matches development.
 3. Package the onedir per OS (CI does the tar/zip; installers below are the polish step).
 
-Expected artifact size: **~3.2–3.8 GB** per OS (model-dominated).
+The unpacked bundle is about 2 GB, mostly the model.
 
 CI runs all of this: `.github/workflows/build.yml` (Windows + Linux, Python 3.12).
 
@@ -26,6 +36,17 @@ This ingests a tiny doc and runs one real RAG query through the full frozen stac
 (chunker → fastembed → llama.cpp) — no browser, no window. A broken bundle fails
 the build here instead of shipping. Validated on Linux with the network cut
 (`unshare -rn`), a neutral cwd, and the bundled Python — proving self-containment.
+
+Then the retrieval benchmark runs on the same frozen bundle:
+
+    python eval/fetch_corpus.py                            # once
+    QWENRAG_BENCHMARK="$PWD" ./dist/QwenRAG/QwenRAG        # exit 0 = pass
+
+The worst bug so far (half of every chunk ignored) existed only in the packaged app, so
+testing the source is not enough.
+
+Dependency versions are locked in `constraints.txt`. The language model and the AppImage
+tools are pinned to a version and checked against a SHA-256 checksum.
 
 ## Installers
 

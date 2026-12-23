@@ -1,445 +1,256 @@
 """
 src/vector_store.py
 ───────────────────
-Manages embedding generation and FAISS vector storage.
+The index: one SQLite file holding chunks, their vectors and a full-text index.
 
-Embedding model: sentence-transformers/all-MiniLM-L6-v2
-  - Only 22M parameters — fast and memory-efficient
-  - 384-dimensional embeddings
-  - Works great for semantic similarity / Q&A retrieval
-  - No GPU required; runs comfortably on CPU
-
-FAISS index type: IndexFlatL2 (exact nearest-neighbor, L2 distance)
-  - Simple and reliable for up to ~50k chunks
-  - No approximate index needed at this scale
+Every change is a transaction, so a crash or a failed document leaves the previous
+index intact, and text, vectors and keywords cannot get out of step. Vector search is
+exact (a numpy dot product), which is fast well past 100k chunks.
 """
 
-import os
-import json
-import pickle
 import logging
+import os
+import pickle
+import re
+import sqlite3
+import threading
+from contextlib import contextmanager
+from typing import List, Optional, Tuple
+
 import numpy as np
-from typing import List, Tuple, Optional
 
 import config
+from .embeddings import Embedder
 
 logger = logging.getLogger(__name__)
 
-from .embeddings import create_embedding_backend
+# Bump when chunking or stored data changes in a way that needs a rebuild.
+INDEX_VERSION = 2
 
-_faiss = None
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY, source_file TEXT NOT NULL, chunk_index INTEGER NOT NULL,
+    page_number INTEGER, text TEXT NOT NULL, vector BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chunks_file ON chunks (source_file);
+CREATE VIRTUAL TABLE IF NOT EXISTS keywords USING fts5 (body, tokenize = 'porter unicode61');
+"""
+_COLUMNS = "id, source_file, chunk_index, page_number, text"
 
-def _load_faiss():
-    global _faiss
-    if _faiss is None:
-        try:
-            import faiss
-            _faiss = faiss
-        except ImportError:
-            raise ImportError(
-                "FAISS is required.\n"
-                "Install with:  pip install faiss-cpu"
-            )
-    return _faiss
+# Words that say how a question is phrased, not what it is about. Without this,
+# "What does RBAC stand for?" ranks chunks by "what", "does" and "for".
+_STOPWORDS = frozenset(
+    "a about an and any are as at be been but by can could did do does for from had has have "
+    "how i if in into is it its me my of on or our should so than that the their them then "
+    "there these they this those to us was we were what when where which who whom whose why "
+    "will with would you your".split()
+)
 
-# VectorStore class
 
 class VectorStore:
-    """
-    Wraps a FAISS index and a metadata store.
-    Provides embed, add, search, save, and load operations.
-    """
+    DB_FILE = "index.db"
+    # Files of the older FAISS + pickle store.
+    LEGACY_FILES = ("faiss.index", "metadata.pkl", "config.json")
 
-    INDEX_FILE    = "faiss.index"
-    METADATA_FILE = "metadata.pkl"
-    CONFIG_FILE   = "config.json"
-
-    def __init__(
-        self,
-        store_dir: str = None,
-        model_name: str = None,
-    ):
+    def __init__(self, store_dir: str = None, model_name: str = None, settings: str = ""):
         """
-        Args:
-            store_dir:   Directory where the FAISS index and metadata are stored.
-            model_name:  sentence-transformers model to use for embeddings.
-                         Defaults to config.EMBEDDING_MODEL.
+        settings: anything else the stored chunks depend on (chunk size, for example).
+        An index built with another model or other settings is reported as outdated.
         """
-        self.store_dir  = store_dir if store_dir is not None else config.VECTORSTORE_DIR
-
-        # What the user ASKED for, vs what the loaded index was actually built
-        # with. These diverge when EMBEDDING_MODEL changes but the old index is
-        # still on disk — see load().
-        self._configured_model = (
-            model_name if model_name is not None else config.EMBEDDING_MODEL
-        )
-        self.model_name    = self._configured_model
-        self.model_mismatch = False
-
-        self._backend   = None
-        self._index     = None
-        self._chunks: List[dict] = []
-
-        # Bumped on every mutation of _chunks. A derived index (e.g. the BM25
-        # keyword index in HybridRetriever) reads this to know when to rebuild,
-        # so it can never silently drift out of sync with the chunk list.
-        self._version   = 0
+        self.store_dir = store_dir if store_dir is not None else config.VECTORSTORE_DIR
+        self.model_name = model_name if model_name is not None else config.EMBEDDING_MODEL
+        self._embedder = Embedder(self.model_name)
+        self._signature = f"v{INDEX_VERSION}|{self.model_name}|{config.EMBED_MAX_SEQ}|{settings}"
+        self._matrix: Optional[Tuple[np.ndarray, np.ndarray]] = None    # (ids, vectors)
+        self._lock = threading.RLock()      # all browser tabs share this connection
 
         os.makedirs(self.store_dir, exist_ok=True)
+        self.path = os.path.join(self.store_dir, self.DB_FILE)
+        self.recovered = False      # True: the file was unreadable and was set aside
+        try:
+            self._db = self._open()
+        except sqlite3.OperationalError:
+            raise                   # locked, read-only, disk full: not corruption
+        except sqlite3.DatabaseError as e:
+            logger.error("Index '%s' is unreadable (%s). Setting it aside.", self.path, e)
+            os.replace(self.path, self.path + ".corrupt")
+            self._db = self._open()
+            self.recovered = True
 
-    # Embedding 
+    def _open(self):
+        db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        try:
+            db.execute("PRAGMA secure_delete = ON")     # deleted text is overwritten
+            db.executescript(_SCHEMA)
+        except sqlite3.DatabaseError:
+            db.close()
+            raise
+        return db
 
-    def _get_backend(self):
-        """Load (or reuse) the embedding backend (sentence-transformers or fastembed)."""
-        if self._backend is None:
-            self._backend = create_embedding_backend(self.model_name)
-        return self._backend
+    @contextmanager
+    def _transaction(self):
+        """All or nothing. Never embed in here: other tabs wait for the lock."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            finally:
+                self._matrix = None
+
+    def _rows(self, sql, args=()):
+        with self._lock:
+            return self._db.execute(sql, args).fetchall()
+
+    # Embedding
 
     def get_tokenizer(self):
-        """
-        The embedding model's own fast tokenizer. The chunker must size chunks
-        with THIS tokenizer — anything else is a guess, and a wrong guess is
-        silent truncation at encode time.
-        """
-        return self._get_backend().get_tokenizer()
+        return self._embedder.get_tokenizer()
 
     def get_max_seq_length(self) -> int:
-        """
-        Hard token ceiling of the encoder. Text beyond this is silently dropped
-        at encode time — the encoder does not raise, it just stops looking.
-        """
-        return self._get_backend().get_max_seq_length()
+        return self._embedder.get_max_seq_length()
 
     def embed_texts(self, texts: List[str]) -> np.ndarray:
-        """
-        Convert a list of strings into embedding vectors.
-        Returns shape (N, embedding_dim) float32 numpy array.
+        return self._embedder.encode(texts)
 
-        Oversized-text truncation is prevented upstream: the chunker sizes and
-        verifies every chunk against this encoder's budget (DocumentProcessor
-        ._enforce_budget) before it ever reaches here.
-        """
-        return self._get_backend().encode(texts)
+    # Changes
 
-    # Index management
-
-    def _get_or_create_index(self, dim: int):
-        """Create a FAISS IndexFlatIP (inner product on normalised vecs = cosine)."""
-        faiss = _load_faiss()
-        if self._index is None:
-            self._index = faiss.IndexFlatIP(dim)
-        elif self._index.d != dim:
-            # Swapping EMBEDDING_MODEL to one with a different vector size. FAISS
-            # would raise something opaque here; say what actually went wrong.
-            raise ValueError(
-                f"Embedding dimension mismatch: the index in '{self.store_dir}' holds "
-                f"{self._index.d}-dim vectors, but '{self.model_name}' produces {dim}-dim "
-                f"ones. An index cannot mix dimensions — clear it and re-index "
-                f"(>> REINDEX) to rebuild with this model."
-            )
-        return self._index
-
-    def add_chunks(self, chunks) -> int:
-        """
-        Embed and add a list of DocumentChunk objects to the index.
-        Returns the number of chunks added.
-
-        Each chunk is stored as a metadata dict alongside its vector.
-        """
-        if not chunks:
-            logger.warning("add_chunks called with empty list — nothing to do.")
-            return 0
-
-        texts = [c.text for c in chunks]
-        logger.info(f"Embedding {len(texts)} chunks ...")
-        embeddings = self.embed_texts(texts)
-
-        index = self._get_or_create_index(embeddings.shape[1])
-        index.add(embeddings)
-
-        for chunk in chunks:
-            self._chunks.append({
-                "text":        chunk.text,
-                "source_file": chunk.source_file,
-                "chunk_index": chunk.chunk_index,
-                "page_number": chunk.page_number,
-                "chunk_id":    chunk.chunk_id,
-            })
-
-        self._version += 1
-        logger.info(f"Index now contains {index.ntotal} vectors.")
-        return len(chunks)
+    def prepare(self, chunks) -> list:
+        """Embed chunks into rows for upsert_chunks() or replace_all(). The slow part."""
+        rows = [vars(c) for c in chunks]
+        vectors = self.embed_texts([r["text"] for r in rows]) if rows else []
+        return list(zip(rows, vectors))
 
     def upsert_chunks(self, chunks) -> int:
         """
-        Add chunks, REPLACING any existing chunks from the same source file.
-
-        This is what ingestion should call. Plain add_chunks() appends
-        unconditionally, so re-indexing a file used to stack a second copy of its
-        chunks on top of the first.
-
-        Keyed on source_file — the identity of "the document being replaced".
-        NOT on chunk_id: that is a hash of the chunk's own text, so the moment a
-        document is edited (the whole reason to re-index) every chunk_id changes
-        and nothing would match. The old chunks would survive as orphans and the
-        index would serve stale and fresh content side by side.
+        Add chunks, replacing every existing chunk of the same files. Keyed on the
+        file name: after an edit no chunk text matches, so nothing else would find
+        the old ones.
         """
-        if not chunks:
-            logger.warning("upsert_chunks called with empty list — nothing to do.")
-            return 0
+        if self.outdated:
+            raise ValueError("The index was built with other settings. Click >> REINDEX first.")
+        prepared = self.prepare(chunks)
+        with self._transaction():
+            self._delete({row["source_file"] for row, _ in prepared})
+            self._insert(prepared)
+        return len(prepared)
 
-        incoming = {c.source_file for c in chunks}
-        replaced = sum(1 for c in self._chunks if c["source_file"] in incoming)
-        if replaced:
-            logger.info(
-                "Upsert: replacing %d existing chunk(s) for %s",
-                replaced, ", ".join(sorted(incoming)),
-            )
-            self.remove_files(incoming)
-
-        return self.add_chunks(chunks)
+    def replace_all(self, prepared) -> int:
+        """Swap the whole index for these rows, and drop the old-format files."""
+        with self._transaction():
+            self._delete(self.get_indexed_files())
+            self._insert(prepared)
+        for path in self.legacy_files():
+            os.remove(path)
+        return len(prepared)
 
     def remove_files(self, filenames) -> int:
-        """
-        Remove every chunk belonging to any of `filenames`. Returns the count removed.
-        FAISS has no in-place delete, so the index is rebuilt around the survivors.
-        """
-        filenames = set(filenames)
-        keep_idx = [
-            i for i, c in enumerate(self._chunks) if c["source_file"] not in filenames
-        ]
-        removed = len(self._chunks) - len(keep_idx)
+        """Remove every chunk of these files. Returns the number removed."""
+        with self._transaction():
+            return self._delete(filenames)
 
-        if not removed:
-            logger.warning(
-                "No chunks found for %s — nothing removed.", ", ".join(sorted(filenames))
+    def _insert(self, prepared):
+        self._db.execute("INSERT OR REPLACE INTO meta VALUES ('signature', ?)", (self._signature,))
+        for row, vector in prepared:
+            cur = self._db.execute(
+                "INSERT INTO chunks (source_file, chunk_index, page_number, text, vector)"
+                " VALUES (:source_file, :chunk_index, :page_number, :text, :vector)",
+                {**row, "vector": vector.tobytes()},
             )
-            return 0
+            self._db.execute("INSERT INTO keywords (rowid, body) VALUES (?, ?)",
+                             (cur.lastrowid, row["text"]))
 
-        logger.info("Removing %d chunk(s), rebuilding index ...", removed)
-        self._rebuild_from_kept(keep_idx)
+    def _delete(self, filenames) -> int:
+        removed = 0
+        for name in filenames:
+            self._db.execute(
+                "DELETE FROM keywords WHERE rowid IN (SELECT id FROM chunks WHERE source_file = ?)", (name,))
+            removed += self._db.execute("DELETE FROM chunks WHERE source_file = ?", (name,)).rowcount
+        if removed:
+            # Deleting only marks keywords as gone. Merging really drops them.
+            self._db.execute("INSERT INTO keywords (keywords) VALUES ('optimize')")
         return removed
 
-    def _rebuild_from_kept(self, keep_idx: List[int]):
-        """
-        Rebuild the index around the chunks at `keep_idx`.
+    # Search. Both return [(chunk, score)], best first, optionally from one file only.
 
-        Reuses the vectors already stored in FAISS via reconstruct() rather than
-        re-running the encoder. The previous implementation re-embedded every
-        surviving chunk, which made removing one file an O(entire corpus) job —
-        deleting from a 10k-chunk index meant 10k forward passes. The vectors are
-        right there; recomputing them was pure waste.
-        """
-        faiss = _load_faiss()
-        self._version += 1
-
-        if not keep_idx:
-            # Nothing survives. save() persists this as a purge of the on-disk store.
-            self._index = None
-            self._chunks = []
-            logger.info("Index is now empty.")
-            return
-
-        kept_vectors = np.vstack(
-            [self._index.reconstruct(int(i)) for i in keep_idx]
-        ).astype("float32")
-
-        self._index = faiss.IndexFlatIP(kept_vectors.shape[1])
-        self._index.add(kept_vectors)
-        self._chunks = [self._chunks[i] for i in keep_idx]
-
-        logger.info(f"Index rebuilt with {self._index.ntotal} vectors (no re-embedding).")
-
-    def clear(self):
-        """
-        Wipe the entire index.
-
-        Also snaps back to the CONFIGURED embedding model and drops the cached
-        encoder. This is what makes >> REINDEX actually adopt a changed
-        EMBEDDING_MODEL — without it, a rebuild would silently re-embed with the
-        old model the stale index happened to be using.
-        """
-        self._index  = None
-        self._chunks = []
-        self._version += 1
-
-        if self.model_name != self._configured_model:
-            logger.info(
-                "Rebuilding with the configured embedding model '%s' (was '%s').",
-                self._configured_model, self.model_name,
-            )
-            self.model_name = self._configured_model
-            self._backend = None        # force a reload of the new encoder
-
-        self.model_mismatch = False
-        logger.info("Vector store cleared.")
-
-    # Search
-
-    def search(
-        self,
-        query: str,
-        top_k: int = 5,
-        score_threshold: float = 0.0,
-    ) -> List[Tuple[dict, float]]:
-        """
-        Semantic search: return the top_k most relevant chunks.
-
-        Args:
-            query:           The user's question.
-            top_k:           How many chunks to return.
-            score_threshold: Minimum cosine similarity (0–1). Chunks below
-                             this score are filtered out.
-
-        Returns:
-            List of (chunk_metadata_dict, score) tuples, sorted by score desc.
-        """
-        if self._index is None or self._index.ntotal == 0:
-            logger.warning("Search called on empty index.")
+    def search(self, query: str, top_k: int = 5, score_threshold: float = 0.0,
+               source_file: Optional[str] = None) -> List[Tuple[dict, float]]:
+        """By meaning. score is the cosine similarity."""
+        if self.is_empty() or self.outdated:
             return []
+        query_vector = self.embed_texts([query])[0]
+        with self._lock:
+            if self._matrix is None:
+                rows = self._rows("SELECT id, vector FROM chunks ORDER BY id")
+                self._matrix = (np.array([r[0] for r in rows]),
+                                np.frombuffer(b"".join(r[1] for r in rows), dtype="float32").reshape(len(rows), -1))
+            ids, vectors = self._matrix
+            if not len(ids):
+                return []
+            scores = vectors @ query_vector
+            if source_file is not None:
+                in_file = [r[0] for r in self._rows("SELECT id FROM chunks WHERE source_file = ?", (source_file,))]
+                scores[~np.isin(ids, in_file)] = -2.0       # below any cosine
+                top_k = min(top_k, len(in_file))
+            best = [i for i in np.argsort(-scores, kind="stable")[:top_k] if scores[i] >= score_threshold]
+            chunks = self._fetch([int(ids[i]) for i in best])
+        return [(c, float(scores[i])) for c, i in zip(chunks, best)]
 
-        query_vec = self.embed_texts([query])  # shape (1, dim)
-        k = min(top_k, self._index.ntotal)
+    def keyword_search(self, query: str, top_k: int = 5,
+                       source_file: Optional[str] = None) -> List[Tuple[dict, float]]:
+        """By word (BM25, stemmed). Finds the codes, names and acronyms vectors blur."""
+        words = re.findall(r"\w+", query.lower())
+        words = [w for w in words if w not in _STOPWORDS] or words
+        if not words:
+            return []
+        with self._lock:
+            rows = self._rows(
+                "SELECT rowid, -bm25(keywords) FROM keywords WHERE keywords MATCH :words AND (:file IS NULL "
+                "OR rowid IN (SELECT id FROM chunks WHERE source_file = :file)) ORDER BY rank LIMIT :k",
+                {"words": " OR ".join(f'"{w}"' for w in dict.fromkeys(words)), "file": source_file, "k": top_k},
+            )
+            return list(zip(self._fetch([r[0] for r in rows]), (r[1] for r in rows)))
 
-        scores, indices = self._index.search(query_vec, k)
+    def _fetch(self, ids: List[int]) -> List[dict]:
+        rows = self._rows(f"SELECT {_COLUMNS} FROM chunks WHERE id IN ({','.join('?' * len(ids))})", ids)
+        by_id = {r[0]: dict(zip(_COLUMNS.split(", "), r)) for r in rows}
+        return [by_id[i] for i in ids]
 
-        results = []
-        for score, idx in zip(scores[0], indices[0]):
-            if idx < 0:
-                continue 
-            if float(score) < score_threshold:
-                continue
-            results.append((self._chunks[idx], float(score)))
+    # State
 
-        results.sort(key=lambda x: x[1], reverse=True)
-        return results
+    @property
+    def outdated(self) -> bool:
+        """True if the stored chunks came from another model, settings or version."""
+        row = self._rows("SELECT value FROM meta WHERE key = 'signature'")
+        return bool(row) and row[0][0] != self._signature and not self.is_empty()
+
+    def legacy_files(self) -> List[str]:
+        paths = (os.path.join(self.store_dir, n) for n in self.LEGACY_FILES)
+        return [p for p in paths if os.path.exists(p)]
+
+    def legacy_documents(self) -> set:
+        """Names of the documents in an old-format index."""
+        try:
+            with open(os.path.join(self.store_dir, "metadata.pkl"), "rb") as f:
+                return {c["source_file"] for c in pickle.load(f)}
+        except Exception:
+            return set()            # missing or unreadable
+
+    def all_chunks(self, source_file: Optional[str] = None) -> List[dict]:
+        """In document order."""
+        rows = self._rows(f"SELECT {_COLUMNS} FROM chunks WHERE :file IS NULL OR source_file = :file ORDER BY id",
+                          {"file": source_file})
+        return [dict(zip(_COLUMNS.split(", "), r)) for r in rows]
 
     def get_indexed_files(self) -> List[str]:
-        """Return a deduplicated list of source filenames currently in the index."""
-        return list({c["source_file"] for c in self._chunks})
+        return [r[0] for r in self._rows("SELECT DISTINCT source_file FROM chunks ORDER BY source_file")]
 
     def chunk_count(self) -> int:
-        """Total number of chunks in the index."""
-        return len(self._chunks)
-
-    # Persistence 
+        return self._rows("SELECT COUNT(*) FROM chunks")[0][0]
 
     def is_empty(self) -> bool:
-        return self._index is None or self._index.ntotal == 0
-
-    def _purge_disk(self):
-        """
-        Remove the persisted store.
-
-        An empty store means NO FILES ON DISK. This is what makes deletion
-        durable: load() already treats missing files as "start fresh", which is
-        exactly the right meaning for an empty index.
-        """
-        removed = []
-        for name in (self.INDEX_FILE, self.METADATA_FILE, self.CONFIG_FILE):
-            path = os.path.join(self.store_dir, name)
-            if os.path.exists(path):
-                os.remove(path)
-                removed.append(name)
-
-        if removed:
-            logger.info(
-                "Vector store is empty — removed persisted files from '%s': %s",
-                self.store_dir, ", ".join(removed),
-            )
-
-    def save(self):
-        """Persist the FAISS index and metadata to disk."""
-        # An empty index is not "nothing to save" — it is a DELETION to persist.
-        # Returning early here is what let a deleted document survive on disk and
-        # come back on the next launch.
-        if self.is_empty():
-            self._purge_disk()
-            return
-
-        faiss = _load_faiss()
-        index_path    = os.path.join(self.store_dir, self.INDEX_FILE)
-        metadata_path = os.path.join(self.store_dir, self.METADATA_FILE)
-        config_path   = os.path.join(self.store_dir, self.CONFIG_FILE)
-
-        faiss.write_index(self._index, index_path)
-
-        with open(metadata_path, "wb") as f:
-            pickle.dump(self._chunks, f)
-
-        with open(config_path, "w") as f:
-            json.dump({"model_name": self.model_name}, f)
-
-        logger.info(f"Vector store saved to '{self.store_dir}' ({self._index.ntotal} vectors).")
-
-    def load(self) -> bool:
-        """
-        Load the FAISS index and metadata from disk.
-        Returns True if successful, False if no saved state exists.
-        """
-        index_path    = os.path.join(self.store_dir, self.INDEX_FILE)
-        metadata_path = os.path.join(self.store_dir, self.METADATA_FILE)
-        config_path   = os.path.join(self.store_dir, self.CONFIG_FILE)
-
-        if not all(os.path.exists(p) for p in [index_path, metadata_path]):
-            logger.info("No saved vector store found — starting fresh.")
-            return False
-
-        try:
-            faiss = _load_faiss()
-            self._index = faiss.read_index(index_path)
-
-            with open(metadata_path, "rb") as f:
-                self._chunks = pickle.load(f)
-
-            # The index and the metadata are two separate files written in
-            # sequence. If they ever desync (a crash between the two writes),
-            # search() would index self._chunks[idx] out of a mismatched list and
-            # return THE WRONG CHUNK with a confident score — citing a document
-            # that never contained the answer. Refuse to serve that.
-            if self._index.ntotal != len(self._chunks):
-                logger.error(
-                    "CORRUPT VECTOR STORE in '%s': %d vectors but %d metadata chunks. "
-                    "Refusing to load — retrieval would cite the wrong documents. "
-                    "Re-index to rebuild.",
-                    self.store_dir, self._index.ntotal, len(self._chunks),
-                )
-                self._index = None
-                self._chunks = []
-                return False
-
-            if os.path.exists(config_path):
-                with open(config_path, "r") as f:
-                    cfg = json.load(f)
-                persisted = cfg.get("model_name", self._configured_model)
-
-                # The index's vectors were produced by `persisted`. Querying them
-                # with a different encoder is meaningless (and a dimension change
-                # would crash FAISS outright), so keep using `persisted` and say
-                # so LOUDLY — a silent revert here is what made EMBEDDING_MODEL
-                # look configurable while being ignored.
-                if persisted != self._configured_model:
-                    self.model_mismatch = True
-                    logger.warning(
-                        "EMBEDDING MODEL MISMATCH: config asks for '%s', but the index in "
-                        "'%s' was built with '%s'. Using '%s' so the existing index stays "
-                        "queryable. Your configured model is NOT in effect — click "
-                        ">> REINDEX to rebuild the index with '%s'.",
-                        self._configured_model, self.store_dir, persisted,
-                        persisted, self._configured_model,
-                    )
-                self.model_name = persisted
-
-            self._version += 1
-            logger.info(
-                f"Vector store loaded: {self._index.ntotal} vectors, "
-                f"{len(self.get_indexed_files())} file(s)."
-            )
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to load vector store: {e}")
-            self._index  = None
-            self._chunks = []
-            self._version += 1
-            return False
+        return not self._rows("SELECT 1 FROM chunks LIMIT 1")

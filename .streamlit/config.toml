@@ -8,7 +8,10 @@ font = "monospace"
 
 [server]
 headless = true
-enableCORS = false
+# This machine only. Without it Streamlit listens on every interface, and there is
+# no login: anyone on the network could read, query and delete your documents.
+address = "127.0.0.1"
+enableStaticServing = true         # serves static/ (the bundled fonts)
 # NOTE: no static `port` here on purpose. The desktop launcher (desktop.py) binds
 # a dynamic free port via flag_options; a fixed port here conflicts with Streamlit's
 # developmentMode check in the frozen build. Dev `streamlit run` uses the default 8501.

@@ -11,6 +11,7 @@ Env vars override file defaults, so you can do:
     TOP_K=8 LOG_LEVEL=DEBUG streamlit run app.py
 """
 
+import glob
 import os
 import sys
 import logging
@@ -19,16 +20,13 @@ import logging
 # ────────────
 # "Frozen" == running inside the packaged desktop app (PyInstaller). In that mode
 # the app is fully self-contained: an embedded llama.cpp engine instead of the
-# Ollama daemon, ONNX fastembed instead of PyTorch, and every model bundled — no
-# network. When NOT frozen (normal `streamlit run`, pytest, the eval harness)
-# every default below is byte-identical to before, so the dev workflow and the
-# committed eval baselines are untouched.
+# Ollama daemon, and every model bundled — no network. Search is the same either way.
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 
 
 def _resources_dir() -> str:
-    """Directory holding bundled models + tokenizer (only meaningful when frozen)."""
+    """Directory holding the bundled models."""
     if IS_FROZEN:
         # PyInstaller onefile unpacks to _MEIPASS; onedir puts data beside the exe.
         base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
@@ -68,7 +66,6 @@ VECTORSTORE_DIR = os.getenv("QWENRAG_VECTORSTORE_DIR", os.path.join(_DATA_DIR, "
 # bundled. Not set in dev, so the normal HF cache/download path is unaffected.
 if IS_FROZEN:
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
-    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 # LLM backend
 #
@@ -83,12 +80,24 @@ LLM_BACKEND = os.getenv("LLM_BACKEND", "llamacpp" if IS_FROZEN else "ollama")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL    = os.getenv("OLLAMA_MODEL",    "qwen2.5:7b")
 
-# llama.cpp — path to the bundled GGUF used when LLM_BACKEND == "llamacpp".
+# llama.cpp: the GGUF model used when LLM_BACKEND == "llamacpp". To use another one in
+# the packaged app, put its .gguf file in the "models" folder beside the uploads.
 
-LLAMACPP_MODEL_PATH = os.getenv(
-    "LLAMACPP_MODEL_PATH",
-    os.path.join(RESOURCES_DIR, "models", "qwen2.5-3b-instruct-q4_k_m.gguf"),
-)
+BUNDLED_MODEL = "Qwen3.5-2B-Q4_K_M.gguf"
+USER_MODELS_DIR = os.path.join(_DATA_DIR, "models")
+
+
+def _model_path() -> str:
+    own = sorted(glob.glob(os.path.join(USER_MODELS_DIR, "*.gguf")))
+    return own[0] if own else os.path.join(RESOURCES_DIR, "models", BUNDLED_MODEL)
+
+
+LLAMACPP_MODEL_PATH = os.getenv("LLAMACPP_MODEL_PATH") or _model_path()
+
+# Model layers to run on the graphics card: -1 = all, 0 = none (CPU only). It needs a
+# llama-cpp-python built for GPUs (the Linux bundle has the Vulkan one). Without one,
+# without a usable card, or without room on it, the CPU is used.
+LLAMACPP_GPU_LAYERS = int(os.getenv("LLAMACPP_GPU_LAYERS", "-1"))
 
 # LLM generation parameters
 
@@ -101,53 +110,25 @@ LLM_TOP_P       = float(os.getenv("LLM_TOP_P",       "0.9"))
 LLM_NUM_CTX     = int(os.getenv("LLM_NUM_CTX",     "4096"))
 LLM_NUM_PREDICT = int(os.getenv("LLM_NUM_PREDICT", "1024"))    # Max output tokens
 
-# Embedding model
+# Embedding model: any fastembed text model (runs on CPU, no PyTorch).
 #
-# The encoder's max_seq_length is a HARD ceiling — text beyond it is silently
-# discarded at embed time, not truncated with a warning. CHUNK_TOKENS below must
-# stay under it (DocumentProcessor raises if it doesn't).
-#
-#   all-MiniLM-L6-v2      384-dim, 256-token limit,  ~90 MB   (default)
-#   BAAI/bge-small-en-v1.5  384-dim, 512-token limit          (drop-in, stronger)
-#   all-mpnet-base-v2     768-dim, 384-token limit, ~420 MB
-#
-# Changing this INVALIDATES an existing index (different dimensions). The app
-# warns and keeps using the persisted model until you hit >> REINDEX.
+# Changing this, EMBED_MAX_SEQ or the chunk sizes makes the stored index outdated.
+# The app rebuilds it from the uploaded files on the next start.
 
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 
-# Embedding / rerank backend.
-#
-# "sentence-transformers" — PyTorch (dev default; matches the committed eval).
-# "fastembed"             — ONNX runtime, no PyTorch, so the packaged artifact is
-#                           ~2 GB smaller. Auto-selected when frozen. Retrieval
-#                           parity vs the PyTorch path is proven by re-running
-#                           eval/run_eval.py against the golden set before ship.
-
-EMBED_BACKEND = os.getenv("EMBED_BACKEND", "fastembed" if IS_FROZEN else "sentence-transformers")
-
-# fastembed can't hand over the model's HF fast tokenizer (which the chunker needs
-# for offset mapping), so the fastembed path loads a standalone tokenizer.json.
-# Prefers a bundled copy (offline); falls back to a one-time Hub download in dev.
-EMBED_TOKENIZER_PATH = os.getenv(
-    "QWENRAG_EMBED_TOKENIZER_PATH",
-    os.path.join(RESOURCES_DIR, "tokenizer", "all-MiniLM-L6-v2", "tokenizer.json"),
-)
-# Hard token ceiling of the embedder (all-MiniLM-L6-v2 = 256). Only consulted by
-# the fastembed path; the sentence-transformers path reads model.max_seq_length.
+# Tokens the model reads per chunk. The rest would be silently ignored, so the
+# chunker refuses a CHUNK_TOKENS that does not fit.
 EMBED_MAX_SEQ = int(os.getenv("EMBED_MAX_SEQ", "256"))
 
-# Where the bundled fastembed ONNX models live. When this dir exists (the packaged
-# app, populated by packaging/fetch_resources.py) fastembed loads from it offline;
-# otherwise (dev) fastembed uses its own default cache and downloads on first use.
+# Where the bundled models live (filled by packaging/fetch_resources.py). If missing,
+# fastembed downloads to its own cache on first use.
 FASTEMBED_CACHE = os.getenv("QWENRAG_FASTEMBED_CACHE", os.path.join(RESOURCES_DIR, "fastembed"))
 
 # Document chunking
 #
-# Sized in TOKENS (measured with the embedding model's own tokenizer), not words.
-# Words were the original bug: 512-word chunks became ~875 tokens, and MiniLM
-# embedded only the first 254 of them — so two thirds of every document sat in
-# the index, unreachable by search.
+# Sized in TOKENS of the embedding model, not words. Words were an early bug: 512-word
+# chunks became ~875 tokens and the model only read the first 254.
 
 CHUNK_TOKENS         = int(os.getenv("CHUNK_TOKENS",         "220"))
 CHUNK_OVERLAP_TOKENS = int(os.getenv("CHUNK_OVERLAP_TOKENS", "32"))
@@ -186,9 +167,7 @@ QUERY_REWRITE = _env_bool("QUERY_REWRITE", True)
 # with sufficient context are untouched. Set False for strict document-only mode.
 GENERAL_FALLBACK = _env_bool("GENERAL_FALLBACK", True)
 RERANK           = _env_bool("RERANK", True)            # rerank fused candidates
-RERANK_MODEL     = os.getenv("RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
-# Same reranker, ONNX build — used by the fastembed backend (no PyTorch).
-RERANK_MODEL_FASTEMBED = os.getenv("RERANK_MODEL_FASTEMBED", "Xenova/ms-marco-MiniLM-L-6-v2")
+RERANK_MODEL     = os.getenv("RERANK_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2")   # fastembed name
 HYBRID_CANDIDATES = int(os.getenv("HYBRID_CANDIDATES", "20"))  # per-arm pool before fusion
 RRF_K             = int(os.getenv("RRF_K", "60"))             # reciprocal-rank-fusion constant
 
@@ -205,6 +184,14 @@ RRF_K             = int(os.getenv("RRF_K", "60"))             # reciprocal-rank-
 # if you have calibrated it against your own corpus.
 _rst = os.getenv("RERANK_SCORE_THRESHOLD")
 RERANK_SCORE_THRESHOLD = float(_rst) if _rst not in (None, "") else None
+
+# Query log
+#
+# With QUERY_LOG=true, each question adds one JSON line to queries.jsonl beside the index:
+# the question, the chunks found, the timings and the outcome. Off by default because it
+# keeps your questions on disk. It never holds answers or document text.
+QUERY_LOG = _env_bool("QUERY_LOG", False)
+QUERY_LOG_MAX_BYTES = 5_000_000     # then it starts again, keeping one older file
 
 # UI
 
@@ -232,5 +219,5 @@ def configure_logging():
         format="%(levelname)-8s %(name)s: %(message)s",
     )
     # These are chatty at INFO and drown out our own logs.
-    for noisy in ("httpx", "urllib3", "sentence_transformers", "transformers"):
+    for noisy in ("httpx", "urllib3"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

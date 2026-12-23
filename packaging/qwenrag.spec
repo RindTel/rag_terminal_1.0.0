@@ -5,27 +5,28 @@ PyInstaller spec for QwenRAG — the double-click desktop bundle.
     python packaging/fetch_resources.py  # populate resources/ first (offline models)
     pyinstaller packaging/qwenrag.spec   # -> dist/QwenRAG/  (onedir)
 
-onedir (not onefile): the bundle carries ~2.5 GB of models; onefile would unpack
+onedir (not onefile): the bundle carries ~1.5 GB of models; onefile would unpack
 that to a temp dir on EVERY launch. onedir launches instantly.
 
-Torch/sentence-transformers/transformers are EXCLUDED on purpose — the frozen app
-uses the ONNX fastembed backend (EMBED_BACKEND=fastembed, auto-selected when
-frozen), which is ~2 GB smaller. If PyInstaller ever pulls them in transitively,
-they are dropped here.
+The app does not use torch or transformers. They are excluded so that a build
+environment that happens to have them cannot add ~2 GB to the bundle.
 """
 
 import os
+import sys
 from PyInstaller.utils.hooks import collect_all
 
 # Repo root = parent of this spec's dir (packaging/). SPECPATH is the spec's
 # directory, injected by PyInstaller. Absolute so the build works regardless of
 # cwd — PyInstaller resolves relative script/data paths against the SPEC dir.
 ROOT = os.path.dirname(SPECPATH)
+sys.path.insert(0, ROOT)
+import config
 
 datas, binaries, hiddenimports = [], [], []
 
 # Native/data-heavy packages that PyInstaller can't fully trace by static analysis.
-for pkg in ("streamlit", "fastembed", "onnxruntime", "llama_cpp", "tokenizers", "faiss"):
+for pkg in ("streamlit", "fastembed", "onnxruntime", "llama_cpp", "tokenizers"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
@@ -39,7 +40,10 @@ datas += [
     (os.path.join(ROOT, "config.py"), "."),
     (os.path.join(ROOT, ".streamlit", "config.toml"), ".streamlit"),
     (os.path.join(ROOT, "src"), "src"),
-    (os.path.join(ROOT, "resources"), "resources"),
+    (os.path.join(ROOT, "static"), "static"),
+    # Only the model in use: resources/models may still hold older ones.
+    (os.path.join(config.RESOURCES_DIR, "fastembed"), "resources/fastembed"),
+    (os.path.join(config.RESOURCES_DIR, "models", config.BUNDLED_MODEL), "resources/models"),
 ]
 
 hiddenimports += [
